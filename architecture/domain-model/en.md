@@ -506,13 +506,31 @@ A CHECK constraint holds the shape: a TOPIC has no parent and no topic, a PAGE h
 **NotebookSource** (notebook_sources) and the chunks (notebook_source_chunks):
 
 - A source is PDF, LINK or TEXT, attached to one page and readable from every page below it. `status` is PENDING, READING, READY or FAILED, with `progress` 0 to 100 and an `error_key` when it failed. `enabled` switches it off without deleting it.
-- The PDF itself is never stored. Its text survives in the chunks, page by page, so there is no file on disk to clean up when an account goes.
+- Since V48 a PDF uploaded from the app keeps its file, for the book reader, at `{upload-dir}/notebook-books/{user_id}/{source_id}.pdf`. Four nullable columns came with it. `file_size` (bigint) is the stored file's bytes, and "has a file" means exactly `file_size IS NOT NULL`, which is false on every source written before V48 and on every link and pasted text. `file_sha256` (varchar 64) is the hex hash the clients key their local copy on. `reading_page` (integer, 1-based physical page) and `reading_updated_at` (timestamptz) are where the person left the book, written only by a targeted UPDATE because ingestion writes status and progress to the same row from another thread; the entity is `@DynamicUpdate` as well. `page_count` holds the whole document's page count, even past the 2000 pages that are read.
+- The bytes do not cascade with the row. A source deleted through the service takes its file after the commit, account deletion purges the user's books directory, and a nightly sweep removes any file whose row is gone, which is how a page delete (cascading its sources in SQL) loses its books.
 - A chunk holds about 1000 characters of `content`, its `ordinal` and the PDF `page_number`. `search` is a generated `tsvector` (`simple` config, GIN index) for the full-text fallback, and `embedding` is a `real[]` with the `embedding_model` that made it. No JPA entity maps this table: `SourceChunkStore` reads and writes it with plain SQL. No pgvector either; the study notebook topic explains why.
 
 **NotebookStudyOutput** (notebook_study_outputs) and **NotebookChatMessage** (notebook_chat_messages):
 
 - An output is OVERVIEW, SUMMARY, STUDY_GUIDE or QUIZ. `content` is markdown inside JSON for the first three and the questions with their answers for a quiz, which never leave the server until grading. `score` and `total` hold the last grading, and `passed_at` the first pass, the moment the 20 XP was paid. A page keeps one OVERVIEW.
-- A chat message has `role` USER or ASSISTANT, its `content`, and the answer's `citations` as JSON. Since V41 an answer can also carry `diagram`, the diagram the tutor drew with it, cleaned and stored as JSON in `text`; it is null on questions and on answers without one.
+- A chat message has `role` USER or ASSISTANT, its `content`, and the answer's `citations` as JSON. Since V41 an answer can also carry `diagram`, the diagram the tutor drew with it, cleaned and stored as JSON in `text`; it is null on questions and on answers without one. Since V48 a question asked from the book reader carries `passage`, JSON in `text` with `sourceId`, `sourceTitle`, `pageNumber` and `text`, so the history shows what it was about. It is null on answers and on every other question.
+
+**NotebookBookHighlight** (notebook_book_highlights), added in V48: a passage marked in a book.
+
+| Field | Type | Notes |
+|-------|------|-------|
+| id | UUID | |
+| user_id | UUID | Owner, cascade |
+| source_id | UUID | The book, cascade, so deleting a source, a page or an account takes its highlights |
+| page_number | integer | Physical page, 1-based, CHECK `>= 1`. The same numbering as `notebook_source_chunks.page_number`, so a highlight and a chunk name the same page without conversion |
+| rects | text | JSON `[{x,y,w,h}]`, every value 0 to 1 relative to the page box, so it survives zoom and screen size. At most 64 rectangles, checked by the request DTO |
+| quote | varchar(4000) | The selected text, trimmed |
+| prefix / suffix | varchar(200) | Text either side of the quote, the W3C text quote selector, to find the passage again. Null when none was sent |
+| color | varchar(16) | YELLOW, GREEN, BLUE or PINK, CHECK-constrained to mirror `HighlightColor` |
+| note | varchar(4000) | The person's note on it, nullable |
+| created_at / updated_at | timestamptz | |
+
+Indexed on `(source_id, page_number)` for the reader's list and the 3000-per-book count, and on `(user_id, created_at)` for the export. The service looks a highlight up by id and owner together (404 `NOTEBOOK_HIGHLIGHT_NOT_FOUND`).
 
 **NotebookRoadmapDraft** (notebook_roadmap_drafts), added in V35:
 
@@ -775,6 +793,7 @@ flowchart LR
     notebook_study_outputs
     notebook_chat_messages
     notebook_roadmap_drafts
+    notebook_book_highlights
   end
 
   subgraph cycles["Study cycles"]

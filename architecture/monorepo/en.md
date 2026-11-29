@@ -36,7 +36,7 @@ flowchart TD
 
 The marketing site sits at the repo root, outside the workspace glob on purpose: it is framework-free Python-built HTML that ships to Cloudflare Pages on its own, and no root build ever touches it.
 
-## The eight packages
+## The nine packages
 
 | Package | Holds | The heaviest consumer |
 |---------|-------|------------------------|
@@ -48,6 +48,7 @@ The marketing site sits at the repo root, outside the workspace glob on purpose:
 | validation | Zod schemas per form, as translation-aware factories | Every form on both platforms |
 | icons | Platform-neutral icon registry, bilingual search, recents | Each app supplies only the renderer |
 | contracts | Types generated from a committed OpenAPI snapshot | Wired ahead of use; CI guards staleness |
+| book-reader | The study notebook's PDF reader: a DOM React component on pdf.js (legacy build) with its page geometry, text layer and outline. No router, store or translations; labels and data come in as props | The web study room, and the phone's reader inside an Expo DOM component |
 
 The contracts package deserves its honest footnote: it is scaffolding wired before its consumers. CI regenerates the types and diffs them against the committed ones, which catches a stale regeneration but not drift against the live backend, since the spec endpoint sits behind authentication. Threading the generated types into the api repositories is the named next phase.
 

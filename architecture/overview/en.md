@@ -94,7 +94,7 @@ erDiagram
 - **Quick note**: a post-it on the Ideas board, an inbox for raw ideas. Up to 500 characters, one of six colours, a spot on a free board and a stacking order. The server places a note that comes without a spot, at most 200 sit on the board at once, and a note can be archived, and turned into a task once. No XP.
 - **Second Brain**: what Beyou understands about a person, on one page. A profile of up to 20 short lines that every assistant conversation reads, dated notes about each habit, goal, routine and category that the person can correct or delete, the questions the page asked with their answers, one generated overview with a verdict (on course, drifting, or too early to tell), and six switches for which data it may read. Nothing on the page reaches the AI provider until the person asks for a first overview. No XP.
 - **Feedback**: in-app feedback reports, delivered with optional screenshots and browsable by an admin.
-- **Study notebook**: everything is a page, a topic being the root one. A page can hold one roadmap board whose nodes open other pages, flashcards on a spaced schedule, and sources (PDF, link, text) a grounded study AI answers from with citations. Study cycles put topics in a queue of time and goal blocks studied lap after lap, fed by pomodoros on the topic's pages and by sessions logged by hand.
+- **Study notebook**: everything is a page, a topic being the root one. A page can hold one roadmap board whose nodes open other pages, flashcards on a spaced schedule, and sources (PDF, link, text) a grounded study AI answers from with citations. A PDF uploaded from the app keeps its file and opens in a reader with highlights, search and questions about a passage. Study cycles put topics in a queue of time and goal blocks studied lap after lap, fed by pomodoros on the topic's pages and by sessions logged by hand.
 
 ## Authentication flow
 
@@ -155,7 +155,7 @@ sequenceDiagram
 | **Calendar** | Calendar | /calendar, /calendar/tasks |
 | **Ideas board** | QuickNote | /quick-notes |
 | **Second Brain** | SecondBrain | /second-brain |
-| **Study notebook** | Notebook, NotebookBoard, NotebookCard, NotebookSource, NotebookStudy, NotebookAi, StudyCycle | /notebook/* |
+| **Study notebook** | Notebook, NotebookBoard, NotebookCard, NotebookSource, NotebookBook, NotebookStudy, NotebookAi, StudyCycle | /notebook/* |
 | **Daily Briefing** | DailyBriefing | /daily-briefing |
 | **User** | User, UserPhoto, UserExport | /user, /user/photo |
 | **AI** | AiAgent, Onboarding | /ai/agent, /onboarding |
