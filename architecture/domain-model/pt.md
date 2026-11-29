@@ -504,13 +504,31 @@ Uma constraint CHECK segura o formato: um TOPIC não tem pai nem tópico, uma PA
 **NotebookSource** (notebook_sources) e os trechos (notebook_source_chunks):
 
 - Uma fonte é PDF, LINK ou TEXT, anexada a uma página e legível de toda página abaixo dela. `status` é PENDING, READING, READY ou FAILED, com `progress` de 0 a 100 e um `error_key` quando falha. `enabled` a desliga sem apagar.
-- O PDF em si nunca é guardado. O texto sobrevive nos trechos, página por página, então não há arquivo em disco para limpar quando uma conta é apagada.
+- Desde a V48 um PDF enviado pelo app guarda o arquivo, para o leitor de livros, em `{upload-dir}/notebook-books/{user_id}/{source_id}.pdf`. Vieram com ele quatro colunas anuláveis. `file_size` (bigint) são os bytes do arquivo guardado, e "tem arquivo" quer dizer exatamente `file_size IS NOT NULL`, o que é falso em toda fonte gravada antes da V48 e em todo link e texto colado. `file_sha256` (varchar 64) é o hash em hex que os clientes usam como chave da cópia local. `reading_page` (integer, página física a partir de 1) e `reading_updated_at` (timestamptz) dizem onde a pessoa parou no livro, e só um UPDATE direcionado as grava, porque a ingestão escreve status e progresso na mesma linha a partir de outra thread; a entidade também é `@DynamicUpdate`. `page_count` guarda a contagem de páginas do documento inteiro, mesmo além das 2000 que são lidas.
+- Os bytes não cascateiam com a linha. Uma fonte apagada pelo service leva o arquivo depois do commit, a exclusão da conta limpa a pasta de livros do usuário, e uma varredura noturna remove qualquer arquivo cuja linha sumiu, que é como uma página apagada (que cascateia as fontes no SQL) perde os livros dela.
 - Um trecho guarda cerca de 1000 caracteres de `content`, seu `ordinal` e o `page_number` do PDF. `search` é um `tsvector` gerado (configuração `simple`, índice GIN) para o fallback full-text, e `embedding` é um `real[]` com o `embedding_model` que o gerou. Nenhuma entidade JPA mapeia essa tabela: o `SourceChunkStore` a lê e grava com SQL puro. Também não há pgvector; o tópico do caderno de estudos explica por quê.
 
 **NotebookStudyOutput** (notebook_study_outputs) e **NotebookChatMessage** (notebook_chat_messages):
 
 - Uma saída é OVERVIEW, SUMMARY, STUDY_GUIDE ou QUIZ. `content` é markdown dentro de JSON nas três primeiras e, num quiz, as perguntas com as respostas, que só saem do servidor na correção. `score` e `total` guardam a última correção, e `passed_at` a primeira aprovação, o momento em que os 20 de XP foram pagos. Uma página guarda uma OVERVIEW.
-- Uma mensagem de chat tem `role` USER ou ASSISTANT, o `content` e as `citations` da resposta em JSON. Desde a V41 uma resposta também pode ter `diagram`, o diagrama que o tutor desenhou com ela, já limpo e guardado como JSON em `text`; fica nulo nas perguntas e nas respostas sem diagrama.
+- Uma mensagem de chat tem `role` USER ou ASSISTANT, o `content` e as `citations` da resposta em JSON. Desde a V41 uma resposta também pode ter `diagram`, o diagrama que o tutor desenhou com ela, já limpo e guardado como JSON em `text`; fica nulo nas perguntas e nas respostas sem diagrama. Desde a V48 uma pergunta feita no leitor de livros leva `passage`, JSON em `text` com `sourceId`, `sourceTitle`, `pageNumber` e `text`, para o histórico mostrar sobre o que ela era. Fica nulo nas respostas e em qualquer outra pergunta.
+
+**NotebookBookHighlight** (notebook_book_highlights), adicionada na V48: um trecho marcado num livro.
+
+| Campo | Tipo | Notas |
+|-------|------|-------|
+| id | UUID | |
+| user_id | UUID | Dono, cascade |
+| source_id | UUID | O livro, cascade, então apagar uma fonte, uma página ou uma conta leva as marcações junto |
+| page_number | integer | Página física, a partir de 1, CHECK `>= 1`. A mesma numeração de `notebook_source_chunks.page_number`, então uma marcação e um trecho falam da mesma página sem conversão |
+| rects | text | JSON `[{x,y,w,h}]`, todo valor de 0 a 1 em relação à caixa da página, para valer em qualquer zoom e tamanho de tela. No máximo 64 retângulos, conferidos pelo DTO da requisição |
+| quote | varchar(4000) | O texto selecionado, sem espaços nas pontas |
+| prefix / suffix | varchar(200) | O texto de cada lado da citação, o seletor de citação do W3C, para reencontrar o trecho. Nulos quando não vêm |
+| color | varchar(16) | YELLOW, GREEN, BLUE ou PINK, com um CHECK que espelha o `HighlightColor` |
+| note | varchar(4000) | A nota da pessoa sobre o trecho, anulável |
+| created_at / updated_at | timestamptz | |
+
+Tem índice em `(source_id, page_number)` para a lista do leitor e a contagem de 3000 por livro, e em `(user_id, created_at)` para a exportação. O service procura uma marcação por id e dono juntos (404 `NOTEBOOK_HIGHLIGHT_NOT_FOUND`).
 
 **NotebookRoadmapDraft** (notebook_roadmap_drafts), adicionada na V35:
 
@@ -773,6 +791,7 @@ flowchart LR
     notebook_study_outputs
     notebook_chat_messages
     notebook_roadmap_drafts
+    notebook_book_highlights
   end
 
   subgraph cycles["Ciclos de estudo"]

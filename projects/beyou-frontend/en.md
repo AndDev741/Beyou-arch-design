@@ -1,10 +1,10 @@
 ---
 title: "Beyou Frontend"
-summary: "The monorepo holding both clients: the React web app, the native mobile app, eight shared source packages, and the marketing site."
+summary: "The monorepo holding both clients: the React web app, the native mobile app, nine shared source packages, and the marketing site."
 ---
 # Beyou Frontend
 
-One TypeScript codebase, two clients. npm workspaces with Turborepo hold the React 18 web app (`apps/web`), the React Native 0.85 + Expo mobile app (`apps/mobile`), and eight shared packages consumed as raw source, so a single edit hot-reloads both apps.
+One TypeScript codebase, two clients. npm workspaces with Turborepo hold the React 18 web app (`apps/web`), the React Native 0.85 + Expo mobile app (`apps/mobile`), and nine shared packages consumed as raw source, so a single edit hot-reloads both apps.
 
 ## What is shared, what is not
 

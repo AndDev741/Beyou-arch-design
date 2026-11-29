@@ -94,7 +94,7 @@ erDiagram
 - **Nota rápida**: um post-it no quadro de Ideias, uma caixa de entrada para ideias cruas. Até 500 caracteres, uma de seis cores, um lugar num quadro livre e uma ordem de empilhamento. O servidor posiciona a nota que chega sem lugar, cabem no máximo 200 no quadro ao mesmo tempo, e uma nota pode ser arquivada, e virar tarefa uma vez. Sem XP.
 - **Segundo Cérebro**: o que o Beyou entende de uma pessoa, numa página. Um perfil de até 20 linhas curtas que toda conversa do assistente lê, anotações com data sobre cada hábito, meta, rotina e categoria que a pessoa pode corrigir ou apagar, as perguntas que a página fez com as respostas, uma visão geral gerada com um veredito (no rumo, à deriva ou cedo para dizer) e seis chaves para os dados que ela pode ler. Nada da página chega ao provedor de IA até a pessoa pedir uma primeira visão geral. Sem XP.
 - **Feedback**: relatos de feedback dentro do app, entregues com screenshots opcionais e navegáveis por um admin.
-- **Caderno de estudos**: tudo é uma página, e o tópico é a página raiz. Uma página pode ter um quadro de roadmap cujos nós abrem outras páginas, flashcards num cronograma espaçado e fontes (PDF, link, texto) a partir das quais uma IA de estudo responde com citações. Os ciclos de estudo põem os tópicos numa fila de blocos de tempo e de objetivo, estudada volta após volta, alimentada pelos pomodoros nas páginas do tópico e pelas sessões lançadas à mão.
+- **Caderno de estudos**: tudo é uma página, e o tópico é a página raiz. Uma página pode ter um quadro de roadmap cujos nós abrem outras páginas, flashcards num cronograma espaçado e fontes (PDF, link, texto) a partir das quais uma IA de estudo responde com citações. Um PDF enviado pelo app fica com o arquivo guardado e abre num leitor com marcações, busca e perguntas sobre um trecho. Os ciclos de estudo põem os tópicos numa fila de blocos de tempo e de objetivo, estudada volta após volta, alimentada pelos pomodoros nas páginas do tópico e pelas sessões lançadas à mão.
 
 ## Fluxo de autenticação
 
@@ -155,7 +155,7 @@ sequenceDiagram
 | **Calendário** | Calendar | /calendar, /calendar/tasks |
 | **Quadro de Ideias** | QuickNote | /quick-notes |
 | **Segundo Cérebro** | SecondBrain | /second-brain |
-| **Caderno de estudos** | Notebook, NotebookBoard, NotebookCard, NotebookSource, NotebookStudy, NotebookAi, StudyCycle | /notebook/* |
+| **Caderno de estudos** | Notebook, NotebookBoard, NotebookCard, NotebookSource, NotebookBook, NotebookStudy, NotebookAi, StudyCycle | /notebook/* |
 | **Resumo do Dia** | DailyBriefing | /daily-briefing |
 | **Usuário** | User, UserPhoto, UserExport | /user, /user/photo |
 | **IA** | AiAgent, Onboarding | /ai/agent, /onboarding |

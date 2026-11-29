@@ -7,7 +7,8 @@ info:
     writes notes on every node and attaches what they are reading. Flashcards then bring it back on a
     schedule. Every route is authenticated by the default rule and scoped to the caller. A page that
     belongs to somebody else answers `NOTEBOOK_PAGE_NOT_OWNED`, and like every `BusinessException` in
-    this API outside the calendar, the Ideas board and Second Brain it comes back as 400.
+    this API outside the calendar, the Ideas board and Second Brain it comes back as 400. The book
+    reader's newer keys are the exception inside the notebook, listed further down.
 
     Everything is a page. A topic is a page with no parent (`kind: TOPIC`). Every other page has
     exactly one home in the tree, `parentId`, and carries `topicId` so a topic's pages come back in
@@ -63,16 +64,20 @@ info:
 
     Two rate-limit tiers sit ahead of the generic `write` tier. `POST /notebook/ai/**` spends
     `notebook-ai`, 60 calls per user per hour, in a bucket of its own so an evening of studying never
-    locks anyone out of the assistant. Adding a source spends `notebook-source`, 20 per user per hour.
-    Every other route here is `read` or `write`.
+    locks anyone out of the assistant. Adding a source spends `notebook-source`, 20 per user per hour,
+    and so do attaching a book's file to an old source and asking for a book to be completed, since
+    each starts the same background read. The signed book file (`GET /notebook/book-files/{sourceId}`)
+    has no session, so its bucket is per address, 900 requests a minute. Every other route here is
+    `read` or `write`.
 
     Sources attach to a page, and a page reads its own plus those of every page above it in the tree.
     A textbook added to the topic answers questions on every node in it. A paper added to one node
     stays on that node, and siblings never see each other's. One page holds up to 20.
 
-    - PDF, up to 15MB. The server checks the file's magic number, whatever content type the client
-      claims. It is parsed in memory and never stored. Only its text survives, page by page, so a
-      citation can name the page it came from.
+    - PDF, up to 60MB. The server checks the file's magic number, whatever content type the client
+      claims. Since V48 the file is kept on the uploads volume for the book reader, and its text is
+      read from there page by page, so a citation can name the page it came from. Stored books
+      count against 1GB per account.
     - Link. The one place the server fetches a URL a user typed, so it refuses to be a proxy into its
       own network: http and https only, every address the host resolves to must be public, and each
       redirect hop is checked again. A refused URL answers `NOTEBOOK_SOURCE_URL_REFUSED` before any
@@ -82,6 +87,24 @@ info:
     Adding a source answers 202 with the row in PENDING. A background job reads it once the request
     commits, moves it through READING with a `progress` percentage, and leaves it READY or FAILED
     with an `errorKey`. Clients poll the page's source list to watch.
+
+    The book reader works on any PDF source that has a stored file (`hasFile: true`). There is no
+    separate "book" kind. The reader loads the file through a short-lived signed link, keeps the
+    person's highlights and the page they stopped on, searches the book's text on the server, lets
+    the study chat answer a question about a selected passage, and quotes a passage into the notes
+    as a `bookQuote` block. A PDF added before V48 has no file; attaching the same book to it
+    completes its reading and keeps every passage it already had. Page numbers on these routes are
+    always physical pages, 1-based, the numbering PDFBox gives the passages, so a highlight, a
+    passage and a citation name the same page without converting anything. The printed page labels
+    a PDF may carry are a display matter for the client.
+
+    The reader's routes look a source up by id and owner together, so somebody else's source
+    answers `NOTEBOOK_SOURCE_NOT_FOUND`, the same as an id nobody used (the older source routes keep
+    `NOTEBOOK_PAGE_NOT_OWNED`, which their clients match on). Its new keys break from the
+    notebook's 400 where the status says something useful: `NOTEBOOK_BOOK_FILE_MISSING` and
+    `NOTEBOOK_HIGHLIGHT_NOT_FOUND` are 404, `NOTEBOOK_BOOK_QUOTA_REACHED` and
+    `NOTEBOOK_HIGHLIGHT_LIMIT_REACHED` are 409, and `NOTEBOOK_BOOK_LINK_EXPIRED` is 403.
+    `NOTEBOOK_BOOK_PAGES_MISMATCH` and `NOTEBOOK_SOURCE_NOT_FOUND` stay 400.
 
     Retrieval uses ONE embedding model, set by `notebook.embedding.*`, because vectors from two models
     cannot be compared. When that model is missing or down, or did not embed these sources, the
@@ -268,19 +291,28 @@ paths:
             '*/*':
               schema:
                 $ref: '#/components/schemas/PageResponseDTO'
-      summary: Append markdown, a diagram, or both, to the end of the page
+      summary: Append markdown, a diagram or a book quote to the end of the page
       description: |
-        The study room's "Save to page", where no editor is mounted. The server turns the markdown into
-        BlockNote blocks: headings, bullet and numbered lists, fenced code and paragraphs, with bold,
-        italic and inline code inside text. Anything else arrives as a paragraph with its characters
-        intact. `[n]` citation markers are removed, since the page has no list of passages for them to
-        point at.
+        The study room's "Save to page", where no editor is mounted, and the book reader's "To notes".
+        The server turns the markdown into BlockNote blocks: headings, bullet and numbered lists,
+        fenced code and paragraphs, with bold, italic and inline code inside text. Anything else
+        arrives as a paragraph with its characters intact. `[n]` citation markers are removed, since
+        the page has no list of passages for them to point at.
 
         A `diagram` is cleaned by the same sanitizer the AI's diagrams go through and added after the
-        markdown as one `diagram` block (`props.spec` holds the spec as JSON). A request with neither,
-        or with a diagram that keeps fewer than two boxes after cleaning, answers `INVALID_REQUEST`.
-        A page open in an editor should insert the block there instead: the editor's next autosave
-        would otherwise write over an append it never saw, which the revision check then refuses.
+        markdown as one `diagram` block (`props.spec` holds the spec as JSON).
+
+        A `bookQuote` becomes one `bookQuote` block after the diagram: the quoted text as the block's
+        inline content, with line breaks from the PDF selection folded into spaces, and
+        `props.sourceId`, `props.pageNumber`, `props.color` (YELLOW when none is sent) and
+        `props.bookTitle`. The title comes from the source row, never from the client. The source
+        must be one of the caller's, else `NOTEBOOK_SOURCE_NOT_FOUND`; it does not have to be in this
+        page's scope, since quoting a book into any page of one's own notebook is fine.
+
+        A request with none of the three, or with a diagram that keeps fewer than two boxes after
+        cleaning, answers `INVALID_REQUEST`. A page open in an editor should insert the block there
+        instead: the editor's next autosave would otherwise write over an append it never saw, which
+        the revision check then refuses.
   /notebook/pages/{pageId}/content:
     put:
       tags:
@@ -887,6 +919,8 @@ paths:
       description: |
         Its own and every ancestor's, oldest first. `inherited` marks one added further up, and
         `pageTitle` names the page it was added to. Poll this while a source is PENDING or READING.
+        `hasFile` says whether the book reader can open a PDF, and `readingPage` where the person
+        left it.
   /notebook/pages/{pageId}/sources/link:
     post:
       tags:
@@ -922,8 +956,9 @@ paths:
         address wrapping one of them. Redirects are followed by hand, at most 3 hops, each one checked
         again; a hop that leads inward fails the source with `NOTEBOOK_SOURCE_URL_REFUSED`.
 
-        HTML is reduced to its readable text, reading at most 3MB. A PDF behind the link gets the same
-        15MB cap as an upload. A fetch that fails later marks the source FAILED with
+        HTML is reduced to its readable text, reading at most 3MB. A PDF behind the link is capped at
+        15MB, because it is fetched into memory, and it is read there and never kept: a link source
+        has no file and the book reader cannot open it. A fetch that fails later marks the source FAILED with
         `NOTEBOOK_SOURCE_FETCH_FAILED`. The remaining gap, DNS rebinding, is written up in the security
         topic.
   /notebook/pages/{pageId}/sources/pdf:
@@ -957,17 +992,41 @@ paths:
             '*/*':
               schema:
                 $ref: '#/components/schemas/SourceDTO'
-      summary: Add a PDF
+        '400':
+          description: '`NOTEBOOK_SOURCE_TOO_LARGE` (over 60MB), `NOTEBOOK_SOURCE_UNREADABLE` (no file,
+            or not a PDF), `NOTEBOOK_SOURCE_LIMIT_REACHED` (the page already holds 20 sources).'
+        '409':
+          description: '`NOTEBOOK_BOOK_QUOTA_REACHED`: this book would take the account''s stored books
+            past 1GB. Nothing was written.'
+        '413':
+          description: '`NOTEBOOK_SOURCE_TOO_LARGE`, from the container, for a body past its 61MB part
+            limit.'
+      summary: Add a PDF, and keep its file for the book reader
       description: |
-        Multipart, in the field `file`. The service refuses anything over 15MB, and the container refuses
-        anything over 16MB before it reaches the service; both answer `NOTEBOOK_SOURCE_TOO_LARGE`, the
-        container's as a 413. The file must start with `%PDF-`. Its title is the file name, with any path
-        a browser or a crafted request put in front of it removed.
+        Multipart, in the field `file`. The service refuses anything over 60MB with
+        `NOTEBOOK_SOURCE_TOO_LARGE`. The container's multipart limit sits one megabyte above that
+        (61MB a part, 62MB a request), so a file just over the line still gets the service's own
+        message; past it the container answers 413 and `GlobalExceptionHandler` picks the same key
+        from the path. The file must start with `%PDF-`. Its title is the file name, with any path a
+        browser or a crafted request put in front of it removed.
 
-        The PDF is parsed in memory, up to 800 pages, and its bytes are gone once the job ends. A PDF with
-        no text layer (a scan) fails as `NOTEBOOK_SOURCE_UNREADABLE`. A restart in the middle of reading
-        marks it FAILED with `NOTEBOOK_SOURCE_INTERRUPTED`, because there is no file left to resume from,
-        and the person adds it again.
+        The file is kept. It is copied to a temporary file as it arrives, never read into memory,
+        with its size and SHA-256 worked out on the way, and the page and quota checks run before and
+        after the copy so a full page does not cost a 60MB copy. The row is written with `fileSize`
+        and `fileSha256`, and only once it commits is the file moved into place at
+        `{upload-dir}/notebook-books/{userId}/{sourceId}.pdf` and the read queued. The copy happens
+        outside any database transaction, so a slow upload holds no connection.
+
+        Stored books are read from disk on a queue of one thread, apart from the links and pasted text,
+        because a 60MB book parsed next to another in a 384MiB heap could take the server down. Up to
+        2000 pages are read, and up to 6000 passages kept. A PDF with no text layer (a scan) fails as
+        `NOTEBOOK_SOURCE_UNREADABLE`. A restart in the middle of reading resumes the book from its
+        file. A file that could not be moved into place leaves the source FAILED with
+        `NOTEBOOK_SOURCE_UNREADABLE` and `hasFile: false`, so nobody is offered a book that is not
+        there.
+
+        The same book uploaded twice is stored twice and counts twice against the quota; `fileSha256`
+        is for the clients to key their local copy on.
   /notebook/pages/{pageId}/sources/text:
     post:
       tags:
@@ -1046,7 +1105,8 @@ paths:
       summary: Delete a source and its passages
       description: |
         Citations already saved in chat answers keep their text. Opening one of them answers
-        `NOTEBOOK_SOURCE_NOT_FOUND`.
+        `NOTEBOOK_SOURCE_NOT_FOUND`. The source's highlights go with it by cascade, and its stored
+        book is deleted from disk once the delete has committed.
   /notebook/sources/{sourceId}/passages/{chunkId}:
     get:
       tags:
@@ -1078,6 +1138,418 @@ paths:
       description: |
         What a citation opens: the passage, the passages right before and after it, and the PDF page it
         came from. A chunk id that belongs to a different source answers `NOTEBOOK_SOURCE_NOT_FOUND`.
+        When the source has a stored file, the clients also offer to open the book at that page.
+  /notebook/sources/{sourceId}/file:
+    post:
+      tags:
+      - notebook-book-controller
+      operationId: attachBookFile
+      parameters:
+      - name: sourceId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: A PDF source of the caller's. Somebody else's answers NOTEBOOK_SOURCE_NOT_FOUND.
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file:
+                  type: string
+                  format: binary
+              required:
+              - file
+      responses:
+        '200':
+          description: The source, PENDING again, now with `hasFile` true.
+          content:
+            '*/*':
+              schema:
+                $ref: '#/components/schemas/SourceDTO'
+        '400':
+          description: '`NOTEBOOK_SOURCE_UNREADABLE` (the source is a link or pasted text, or the file
+            is missing, not a PDF or will not open), `NOTEBOOK_SOURCE_TOO_LARGE` (over 60MB),
+            `NOTEBOOK_BOOK_PAGES_MISMATCH` (not the same book), `NOTEBOOK_SOURCE_NOT_FOUND`.'
+        '409':
+          description: '`NOTEBOOK_BOOK_QUOTA_REACHED`. A replaced file stops counting, so swapping a
+            book for itself never trips it.'
+        '413':
+          description: '`NOTEBOOK_SOURCE_TOO_LARGE`, from the container.'
+      summary: Attach the file of an old PDF source, or replace a stored one, and complete the book
+      description: |
+        For a PDF added before V48, whose bytes were read and thrown away. In production those books
+        were left half done: one passed the old 800-page cap and lost its last 129 pages, and three
+        were left with passages that had no vector because the embedding provider went down while
+        they were read (95% of them, in the worst one). With the file back, the server can finish them.
+
+        The upload goes through the same checks as a new PDF (magic number, 60MB, the 1GB quota), and
+        then it has to be the same book. When the source knows its page count, the file must have
+        exactly that many pages. A source from before page counts were kept is compared against the
+        last page it has passages for, and the file must reach at least that far. A different book
+        answers `NOTEBOOK_BOOK_PAGES_MISMATCH` and nothing is stored, because the passages already
+        stored, and the chat citations pointing at them, name pages of the first one.
+
+        The row then goes back to PENDING with the new `fileSize` and `fileSha256`, the file is moved
+        into place after the commit and the complete job is queued (see `.../complete`). Every
+        passage the source already had keeps its id. Attaching to a source that already has a file
+        replaces it under the same rule. Spends the `notebook-source` rate-limit bucket. Pays no XP.
+  /notebook/sources/{sourceId}/complete:
+    post:
+      tags:
+      - notebook-book-controller
+      operationId: completeBook
+      parameters:
+      - name: sourceId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: A source of the caller's that has a stored file.
+      responses:
+        '200':
+          description: The source, PENDING when a run was queued, as it was when one is already queued or running.
+          content:
+            '*/*':
+              schema:
+                $ref: '#/components/schemas/SourceDTO'
+        '400':
+          description: '`NOTEBOOK_SOURCE_NOT_FOUND`.'
+        '404':
+          description: '`NOTEBOOK_BOOK_FILE_MISSING`: the source has no stored file to read from.'
+      summary: Read a stored book again, finishing what is missing
+      description: |
+        The "Try again" on a book that FAILED, and the same job the upload, the attach and the boot sweep
+        run. It is idempotent and never rewrites a passage. A book with no passages is read whole. A
+        book with some gets only the pages after the last page that has passages, numbered on from
+        the last ordinal. Then every passage still without a vector is embedded. Existing passage ids
+        never change, because chat answers store citations by passage id, and re-reading a book from
+        scratch would leave every one of them pointing at nothing.
+
+        The source shows READING while the job runs. A source that is already PENDING or READING is
+        left alone and returned as it is, so pressing it twice queues one run. Spends the
+        `notebook-source` rate-limit bucket.
+  /notebook/sources/{sourceId}/file-url:
+    get:
+      tags:
+      - notebook-book-controller
+      operationId: bookFileUrl
+      parameters:
+      - name: sourceId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: A source of the caller's that has a stored file.
+      responses:
+        '200':
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: '#/components/schemas/BookFileUrlDTO'
+        '400':
+          description: '`NOTEBOOK_SOURCE_NOT_FOUND`.'
+        '404':
+          description: '`NOTEBOOK_BOOK_FILE_MISSING`.'
+      summary: A signed link the reader loads the book from
+      description: |
+        The reader is pdf.js, in a browser tab and in the phone's DOM component. It fetches the PDF by
+        URL, in byte ranges as pages scroll in, over a reading session that can last hours. It cannot
+        send the JWT, and even if it could, a 15-minute access token would expire halfway through and
+        pdf.js has no way to renew it. So this route, which does carry the JWT, mints a URL that holds
+        its own proof: an HMAC over the source, its owner and an expiry.
+
+        `url` is relative to the API's origin and already includes the context path
+        (`/api/v1/notebook/book-files/{sourceId}?exp=...&sig=...`); the client puts its API host in
+        front. The link lives 12 hours by default (`BOOK_URL_TTL_MINUTES`), so a tab left open over a
+        study evening keeps scrolling while a link that leaked into a log dies the same day. When it
+        expires the file answers 403 and the client asks here for a fresh one.
+  /notebook/book-files/{sourceId}:
+    get:
+      tags:
+      - notebook-book-controller
+      operationId: bookFile
+      parameters:
+      - name: sourceId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: exp
+        in: query
+        required: false
+        schema:
+          type: string
+        description: Expiry, in epoch seconds. Covered by the signature.
+      - name: sig
+        in: query
+        required: false
+        schema:
+          type: string
+        description: Hex HMAC-SHA256 of `book:{sourceId}:{ownerId}:{exp}`.
+      - name: Range
+        in: header
+        required: false
+        schema:
+          type: string
+        description: A byte range, as pdf.js sends it (`bytes=0-65535`).
+      responses:
+        '200':
+          description: The whole book, when no Range was asked for.
+          headers:
+            Accept-Ranges:
+              schema:
+                type: string
+              description: Always `bytes`.
+            Cache-Control:
+              schema:
+                type: string
+              description: '`private, max-age=3600`.'
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+        '206':
+          description: The bytes asked for, with `Content-Range`.
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+        '403':
+          description: '`NOTEBOOK_BOOK_LINK_EXPIRED`: the signature is missing, wrong, minted for
+            another account, past its expiry, or names a source that no longer exists. All of these
+            answer the same, so a caller holding nothing learns nothing about which ids are real.'
+        '404':
+          description: '`NOTEBOOK_BOOK_FILE_MISSING`: a genuine link whose file is gone from disk.'
+      summary: The book itself, behind a signed link, in byte ranges
+      description: |
+        The one notebook route with no session. It is listed in both of the backend's auth gates,
+        `SecurityFilter`'s bypass and `SecurityConfig`'s `permitAll`, for GET only, and the signature
+        is the whole proof. The check reads the owner from the source row, so a link minted for one
+        account opens nothing of another's even when the source id exists.
+
+        The answer is a file resource, so Spring serves `Range` requests as 206 with only those bytes.
+        That is what lets pdf.js show page 1 of a 60MB book after a few small requests and fetch the
+        rest as the person scrolls. The web app and the API live on different origins, which is why
+        CORS exposes `Accept-Ranges`, `Content-Range` and `Content-Length`: hidden from pdf.js, it
+        assumes the server cannot do ranges and downloads the whole book before drawing anything.
+
+        `Cache-Control` is `private` because the URL is a capability. A shared cache keeping the bytes
+        would go on handing them out after the signature expired. `Content-Disposition` is `inline`.
+
+        A per-address bucket of its own, 900 requests a minute: pdf.js reads in small ranges, and a
+        fast scroll through a big book is hundreds of requests a minute from one reader. The signature
+        is checked before any byte is read from disk.
+  /notebook/sources/{sourceId}/reading:
+    put:
+      tags:
+      - notebook-book-controller
+      operationId: saveReadingPage
+      parameters:
+      - name: sourceId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: A source of the caller's.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReadingRequestDTO'
+        required: true
+      responses:
+        '204':
+          description: No Content
+        '400':
+          description: '`INVALID_REQUEST` (a page under 1, or past the book''s page count),
+            `NOTEBOOK_SOURCE_NOT_FOUND`.'
+      summary: Where the person is in the book
+      description: |
+        The page the reader opens on next time, on any device, returned as `readingPage` on the
+        source. The clients send it a few seconds after the page stops changing, not on every scroll.
+
+        It is written by an UPDATE of its two columns and nothing else, never by loading and saving
+        the source. The background read writes status and progress to the same row from its own
+        thread while the person reads a book that is still being completed, and a whole-row save
+        from either side would put the other's columns back.
+  /notebook/sources/{sourceId}/search:
+    get:
+      tags:
+      - notebook-book-controller
+      operationId: searchBook
+      parameters:
+      - name: sourceId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: A source of the caller's.
+      - name: q
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 2
+          maxLength: 200
+        description: The words to find, 2 to 200 characters once trimmed.
+      responses:
+        '200':
+          description: At most 30 hits, in page order.
+          content:
+            '*/*':
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/BookSearchHitDTO'
+        '400':
+          description: '`INVALID_REQUEST` (a query under 2 or over 200 characters), `NOTEBOOK_SOURCE_NOT_FOUND`.'
+      summary: Search inside one book
+      description: |
+        Runs on the passages the server already holds, so the phone and the web find the same pages
+        and neither has to download the whole PDF to search it. Every word typed must be in the
+        passage (`plainto_tsquery` with the `simple` config). That is the opposite of the study AI's
+        retrieval, which ORs the words of a question: here the person typed what they are looking
+        for, and a page with only one of the words is noise in a list of where they occur.
+
+        Hits come in page order, 30 at most. `excerpt` is cut in Java to at most 300 characters around
+        the first word of the query it finds, with an ellipsis where it was cut, or the start of the
+        passage when the word only matched in another form. Pages past the 2000-page read cap have no
+        passages and are not searched.
+  /notebook/sources/{sourceId}/highlights:
+    get:
+      tags:
+      - notebook-book-controller
+      operationId: listHighlights
+      parameters:
+      - name: sourceId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: A source of the caller's.
+      responses:
+        '200':
+          description: OK
+          content:
+            '*/*':
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/HighlightDTO'
+        '400':
+          description: '`NOTEBOOK_SOURCE_NOT_FOUND`.'
+      summary: A book's highlights, by page
+      description: |
+        Ordered by page, then by when each was made. The reader draws them over the pages and lists
+        them in its Highlights tab.
+    post:
+      tags:
+      - notebook-book-controller
+      operationId: createHighlight
+      parameters:
+      - name: sourceId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: A source of the caller's that has a stored file.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateHighlightRequestDTO'
+        required: true
+      responses:
+        '201':
+          description: Created
+          content:
+            '*/*':
+              schema:
+                $ref: '#/components/schemas/HighlightDTO'
+        '400':
+          description: '`INVALID_REQUEST` (a field out of range, or a page past the book''s page
+            count), `NOTEBOOK_SOURCE_NOT_FOUND`.'
+        '404':
+          description: '`NOTEBOOK_BOOK_FILE_MISSING`: only a stored book takes highlights.'
+        '409':
+          description: '`NOTEBOOK_HIGHLIGHT_LIMIT_REACHED`: the book already holds 3000.'
+      summary: Mark a passage in a book
+      description: |
+        A highlight is anchored three ways. `pageNumber` is the physical page, 1-based, the same
+        numbering the passages use. `rects` are the selection's rectangles relative to the page box,
+        every value between 0 and 1, so they land in the same place at any zoom and on any screen.
+        `quote` is the selected text, with up to 200 characters of `prefix` and `suffix` around it,
+        the W3C text quote selector: it is what the AI and search read, and what finds the passage
+        again if the page ever renders differently.
+
+        A selection over two pages arrives cut to the first by the reader. The quote is stored
+        trimmed, and a blank `prefix`, `suffix` or `note` is stored as null. 3000 per book is far
+        above a heavily marked thousand-page textbook.
+  /notebook/highlights/{highlightId}:
+    patch:
+      tags:
+      - notebook-book-controller
+      operationId: updateHighlight
+      parameters:
+      - name: highlightId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: A highlight of the caller's.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateHighlightRequestDTO'
+        required: true
+      responses:
+        '200':
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: '#/components/schemas/HighlightDTO'
+        '404':
+          description: '`NOTEBOOK_HIGHLIGHT_NOT_FOUND`, for a highlight that is somebody else''s as for
+            one that does not exist.'
+      summary: Change a highlight's colour or note
+      description: |
+        A field left out stays as it is. `note: ""` clears the note. The anchor (page, rectangles,
+        quote) never changes; a different passage is a new highlight.
+    delete:
+      tags:
+      - notebook-book-controller
+      operationId: deleteHighlight
+      parameters:
+      - name: highlightId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: A highlight of the caller's.
+      responses:
+        '204':
+          description: No Content
+        '404':
+          description: '`NOTEBOOK_HIGHLIGHT_NOT_FOUND`.'
+      summary: Delete a highlight
   /notebook/outputs/{outputId}:
     get:
       tags:
@@ -1175,7 +1647,8 @@ paths:
       description: |
         The current overview (null until one is generated), the last 40 chat messages oldest first, the
         saved outputs newest first, the sources the page can read and its card counts. Quizzes come
-        without their answers.
+        without their answers. A question asked about a passage in the book reader carries its
+        `passage`.
   /notebook/pages/{pageId}/study/setup:
     put:
       tags:
@@ -1294,6 +1767,22 @@ paths:
         this route never answers `NOTEBOOK_NOTHING_TO_STUDY`. Citation markers that point at nothing are
         removed before anything is saved.
         The question and the answer are both stored in the page's chat.
+
+        A question asked from the book reader carries `passage`: the selected text, its book and its
+        physical page. The book must be the caller's and readable from this page (the page or one
+        above it holds it), otherwise `NOTEBOOK_SOURCE_NOT_FOUND`, the same answer for a book that
+        exists elsewhere as for one that does not. A book that is switched off can still be asked
+        about, since the person is looking at it. Up to 4 of that book's passages are pinned to the
+        front of the context, from the selected page first and then the pages either side, the ones
+        sharing the most words with the selection ahead on each. The usual retrieval for the question
+        then adds its own 6, skipping any already pinned, so a question that reaches for another part
+        of the book still finds it: at most 10 source passages. The prompt quotes the selection with
+        the book's title and page before the question, and the mode stays TUTOR.
+
+        Explain, Simplify, Example, Translate and Quiz me are not server actions. The client writes
+        each as an ordinary question in the person's language and sends the passage beside it. The
+        question's stored row keeps the passage, which `ChatMessageDTO.passage` returns, and earlier
+        questions about a passage go back to the model labelled with their book and page.
   /notebook/ai/pages/{pageId}/explain:
     post:
       tags:
@@ -2064,6 +2553,11 @@ components:
         diagram:
           $ref: '#/components/schemas/DiagramSpec'
           description: A diagram to add after the markdown, as one diagram block. Optional when markdown is sent.
+        bookQuote:
+          $ref: '#/components/schemas/BookQuoteDTO'
+          description: |
+            A passage from the book reader to add last, as one bookQuote block. Optional; at least one
+            of the three must be sent.
     BaseCheck:
       type: object
       properties:
@@ -2243,6 +2737,11 @@ components:
             A diagram the tutor drew with this answer, already cleaned. Null when it drew none, and on
             questions. The tutor draws when asked to, or when a process, sequence or hierarchy is
             clearly easier to see than to read.
+        passage:
+          $ref: '#/components/schemas/PassageRefDTO'
+          description: |
+            The book passage a question was asked about, so the history can show "About: ..., p. 214".
+            Only on questions sent from the book reader; null on answers and on every other question.
     ChatRequestDTO:
       type: object
       properties:
@@ -2250,7 +2749,12 @@ components:
           type: string
           maxLength: 2000
           minLength: 0
-          description: The question.
+          description: |
+            The question. For a quick action from the reader (Explain, Simplify, Example, Translate,
+            Quiz me) the client words the request itself, in the person's language.
+        passage:
+          $ref: '#/components/schemas/PassageRequestDTO'
+          description: Set when the question is about a selection in the book reader. Optional.
       required:
       - message
     ChatTurnDTO:
@@ -3460,7 +3964,10 @@ components:
         pageCount:
           type: integer
           format: int32
-          description: Pages read, for a PDF.
+          description: |
+            Pages in the PDF, the whole document, even when the read stopped at the 2000-page cap.
+            Null until a PDF is read, and for links and pasted text. Attaching a file is checked
+            against it, and so are the reading page and a new highlight.
         charCount:
           type: integer
           format: int32
@@ -3468,6 +3975,24 @@ components:
         createdAt:
           type: string
           format: date-time
+        hasFile:
+          type: boolean
+          description: |
+            The source has a stored PDF the book reader can open. False for every PDF added before
+            V48 (those can have their file attached), and for links and pasted text.
+        fileSize:
+          type: integer
+          format: int64
+          description: Bytes of the stored file, null without one. These count against the 1GB quota.
+        fileSha256:
+          type: string
+          description: |
+            Hex SHA-256 of the stored file, null without one. The clients key their local copy of the
+            book on `sourceId:fileSha256`, so a replaced file is never served from a stale cache.
+        readingPage:
+          type: integer
+          format: int32
+          description: The physical page the person was last on in the reader, 1-based. Null until it is opened.
       description: A source as the page's source list shows it.
     StatusChangeResponseDTO:
       type: object
@@ -4585,3 +5110,245 @@ components:
           minutes:
             type: integer
             format: int32
+    BookFileUrlDTO:
+      type: object
+      properties:
+        url:
+          type: string
+          description: |
+            Relative to the API's origin, context path included:
+            `/api/v1/notebook/book-files/{sourceId}?exp=...&sig=...`. The client prefixes its API host.
+        expiresAt:
+          type: string
+          format: date-time
+          description: When the link stops working, to the second. The client asks for a new one after it.
+      description: Where the reader loads a book from.
+    BookQuoteDTO:
+      type: object
+      properties:
+        sourceId:
+          type: string
+          format: uuid
+          description: One of the caller's sources. Its title is read from the row.
+        pageNumber:
+          type: integer
+          format: int32
+          minimum: 1
+          description: The physical page the quote is from, 1-based.
+        text:
+          type: string
+          minLength: 1
+          maxLength: 4000
+          description: The quoted words. Line breaks are folded into spaces.
+        color:
+          type: string
+          enum:
+          - YELLOW
+          - GREEN
+          - BLUE
+          - PINK
+          description: The block's border colour, YELLOW when left out.
+      required:
+      - sourceId
+      - pageNumber
+      - text
+      description: A passage from the book reader for "To notes".
+    BookSearchHitDTO:
+      type: object
+      properties:
+        chunkId:
+          type: string
+          format: uuid
+          description: The passage the words were found in.
+        pageNumber:
+          type: integer
+          format: int32
+          description: Its physical page. The reader jumps there.
+        excerpt:
+          type: string
+          description: At most 300 characters around the first word found, with an ellipsis where cut.
+      description: One place a search in a book found every word of the query.
+    CreateHighlightRequestDTO:
+      type: object
+      properties:
+        pageNumber:
+          type: integer
+          format: int32
+          minimum: 1
+          description: The physical page, 1-based, and within the book's page count.
+        rects:
+          type: array
+          minItems: 1
+          maxItems: 64
+          items:
+            $ref: '#/components/schemas/RectDTO'
+          description: The selection's rectangles on that page, one per line of text, at most 64.
+        quote:
+          type: string
+          minLength: 1
+          maxLength: 4000
+          description: The selected text. Must not be blank.
+        prefix:
+          type: string
+          maxLength: 200
+          description: Text just before the selection, to find it again. Optional.
+        suffix:
+          type: string
+          maxLength: 200
+          description: Text just after the selection. Optional.
+        color:
+          type: string
+          enum:
+          - YELLOW
+          - GREEN
+          - BLUE
+          - PINK
+          description: |
+            One of four. A CHECK constraint in V48 holds the same list, and the clients draw each
+            from a theme token (`--book-hl-yellow` and so on), never from a hex.
+        note:
+          type: string
+          maxLength: 4000
+          description: The person's note on the passage. Optional.
+      required:
+      - pageNumber
+      - rects
+      - quote
+      - color
+      description: A new highlight. A selection that spans two pages is cut to the first by the reader.
+    HighlightDTO:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        sourceId:
+          type: string
+          format: uuid
+        pageNumber:
+          type: integer
+          format: int32
+        rects:
+          type: array
+          items:
+            $ref: '#/components/schemas/RectDTO'
+        quote:
+          type: string
+        prefix:
+          type: string
+          description: Null when none was sent.
+        suffix:
+          type: string
+          description: Null when none was sent.
+        color:
+          type: string
+          enum:
+          - YELLOW
+          - GREEN
+          - BLUE
+          - PINK
+        note:
+          type: string
+          description: Null when there is none.
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+      description: A highlight as the reader draws and lists it.
+    PassageRefDTO:
+      type: object
+      properties:
+        sourceId:
+          type: string
+          format: uuid
+        sourceTitle:
+          type: string
+          description: The book's title when the question was asked.
+        pageNumber:
+          type: integer
+          format: int32
+        text:
+          type: string
+          description: The selection, trimmed.
+      description: The book passage a chat question was about, as the history shows it.
+    PassageRequestDTO:
+      type: object
+      properties:
+        sourceId:
+          type: string
+          format: uuid
+          description: A book of the caller's, readable from the page the chat is on.
+        pageNumber:
+          type: integer
+          format: int32
+          minimum: 1
+          description: The physical page of the selection, 1-based. Its passages and their neighbours are pinned.
+        text:
+          type: string
+          minLength: 1
+          maxLength: 4000
+          description: The selected text. Must not be blank.
+      required:
+      - sourceId
+      - pageNumber
+      - text
+      description: A passage selected in the book reader that a question is about.
+    ReadingRequestDTO:
+      type: object
+      properties:
+        page:
+          type: integer
+          format: int32
+          minimum: 1
+          description: The physical page, 1-based, within the book's page count when it is known.
+      required:
+      - page
+    RectDTO:
+      type: object
+      properties:
+        x:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 1
+        y:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 1
+        w:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 1
+        h:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 1
+      required:
+      - x
+      - y
+      - w
+      - h
+      description: |
+        One rectangle of a highlight, as fractions of the page box: x and y from the top left, w and h
+        its size. Independent of zoom and of screen, so the web and the phone draw it in the same place.
+    UpdateHighlightRequestDTO:
+      type: object
+      properties:
+        color:
+          type: string
+          enum:
+          - YELLOW
+          - GREEN
+          - BLUE
+          - PINK
+          description: Left out, the colour stays.
+        note:
+          type: string
+          maxLength: 4000
+          description: Left out, the note stays. An empty string clears it.
+      description: A partial edit of a highlight.

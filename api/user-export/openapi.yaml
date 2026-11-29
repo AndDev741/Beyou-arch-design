@@ -24,7 +24,8 @@ paths:
         `checkHistory` (the last 366 days), `moodEntries` (notes in full),
         `calendarTasks`, `quickNotes`, `secondBrain` (`facts`, `questions`,
         `insight`, `sources`), `notebook` (`pages`, `board`, `flashcards`,
-        `flashcardReviews`, `sources`, `studyChats`, `studyOutputs`, `roadmapDrafts`,
+        `flashcardReviews`, `sources`, `bookHighlights`, `studyChats`, `studyOutputs`,
+        `roadmapDrafts`,
         `studyCycles` with each cycle's week, topics, blocks, lap progress and closed
         laps, archived cycles included, and `studySessions` with the cycle and lap
         each one went into), `focus` (`cycles`, `microTasks`), `dailyBriefings` (the
@@ -60,9 +61,21 @@ paths:
         all six switches with the value in effect, so the file says what Second
         Brain was allowed to read even where the person never touched a switch.
 
+        `notebook.sources` carries each source's `id`, `pageId`, `kind`, `title`,
+        `url`, `hasFile`, `fileSize`, `readingPage` and `addedAt`. `hasFile` says
+        Beyou keeps the PDF for the book reader; the PDF itself is not in the file,
+        for the same reason as the text read out of it: it is a copy of a document
+        the person already has. `notebook.bookHighlights` lists every highlight,
+        oldest first, with `sourceId` (pointing at a source's `id`), `pageNumber`,
+        `quote`, `color`, `note`, `rects`, `createdAt` and `updatedAt`. A study chat
+        question asked about a book passage carries `passage` (`sourceId`,
+        `sourceTitle`, `pageNumber`, `text`), null on every other message.
+
         `notIncluded` names routine snapshots, the text read out of notebook
         sources, the day-by-day XP ledger, the briefing's numbers (recomputed on
-        every open, never stored) and credentials.
+        every open, never stored) and credentials. It does not name the stored
+        book files yet; they leave with the account, purged from disk after the
+        deletion commits.
 
         Built in one read-only transaction at a flat number of queries however big
         the account is. On a synthetic year of heavy use it is about 2.5 MB and
