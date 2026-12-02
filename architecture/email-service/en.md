@@ -1,13 +1,13 @@
 ---
 title: "Email Service"
-summary: "Eight e-mails, one service class: six transactional, one reminder the user set up and one that nobody asked for, how each decouples from its database transaction, the limits standing between a trigger and an inbox, and why the nudge sender ships switched off while the reminder sender does not."
+summary: "Ten e-mails, one service class: six transactional, one reminder the user set up, one nudge that nobody asked for and two from Second Brain that go only to people who turned them on, how each decouples from its database transaction, the limits standing between a trigger and an inbox, and why the nudge sender ships switched off while the reminder sender does not."
 ---
 
 This document covers the e-mail subsystem: which mails exist, how each one is kept transaction-safe, how failures are handled per flow, and how the templates are built and localized.
 
 ## What gets sent
 
-The system sends eight e-mails, all owned by one service class in the notification package. Six are transactional (somebody asked for each by doing something), and that is why none of those consults a preference. The seventh is the engagement nudge, the first mail here that nobody asked for, which is why it checks a switch, counts against a budget, and ships disabled. The eighth is the calendar reminder, and it sits in between. The user asked for it by setting a reminder, so it ships on. It still arrives on a schedule rather than in answer to a click, so it has its own switch and its own budget. See [Engagement mail is opt-out](#engagement-mail-is-opt-out), [The nudges, and when they do not go out](#the-nudges-and-when-they-do-not-go-out) and [Calendar reminders](#calendar-reminders).
+The system sends ten e-mails, all owned by one service class in the notification package. Six are transactional (somebody asked for each by doing something), and that is why none of those consults a preference. The seventh is the engagement nudge, the first mail here that nobody asked for, which is why it checks a switch, counts against a budget, and ships disabled. The eighth is the calendar reminder, and it sits in between. The user asked for it by setting a reminder, so it ships on. It still arrives on a schedule rather than in answer to a click, so it has its own switch and its own budget. The ninth and tenth come from Second Brain, the weekly review and a question about something the person is drifting from. They are the only mails here that are opt-in: their switch starts off, and a daily pass sends them only to an account that turned it on. See [Engagement mail is opt-out](#engagement-mail-is-opt-out), [The nudges, and when they do not go out](#the-nudges-and-when-they-do-not-go-out), [Calendar reminders](#calendar-reminders) and [Second Brain mail](#second-brain-mail).
 
 | # | Mail | Trigger | Contains |
 |---|------|---------|----------|
@@ -17,8 +17,10 @@ The system sends eight e-mails, all owned by one service class in the notificati
 | 4 | Feedback acknowledgement | User submits feedback | Echo of the category and the submitted text |
 | 5 | Feedback reply | Admin replies | The reply plus the original quoted back |
 | 6 | Feedback inbox alert | User submits feedback | A link to the admin console, and nothing else |
-| 7 | Engagement nudge | A scheduled pass, at a civil hour where the reader lives | One thing at stake and the number behind it, a link into the app, and an unsubscribe line. The only mail that carries an unsubscribe link |
+| 7 | Engagement nudge | A scheduled pass, at a civil hour where the reader lives | One thing at stake and the number behind it, a link into the app, and an unsubscribe line. It shares its unsubscribe link with the two Second Brain mails |
 | 8 | Calendar reminder | A pass every five minutes finds a reminder nobody reacted to within an hour of its instant | The task's title as the subject, its date, time and note, a button to the calendar on that day, and a footer pointing at the Reminders setting that turns these off |
+| 9 | Second Brain weekly review | A daily pass at 8 in the morning where the reader lives, for an account that opted in and has not seen the review of the week that closed | The week's routine percent in the subject, the percent against the week before, up to three slipping items, how many held, the goals completed and moved, the review's paragraph when there is one, a button to the Second Brain page and an unsubscribe line |
+| 10 | Second Brain drift question | The same pass, when a question about a habit or a goal the person is still drifting from has sat unanswered in the app for two days | The text of the open drift questions whose thing is still drifting, three at most, a button to the Second Brain page and an unsubscribe line |
 
 Just as deliberate is what never sends: a feedback status change mails nobody (there is no listener, so no future endpoint can e-mail by accident), Google sign-ups get nothing (Google already verified the address), and nothing announces password-reset completion or the account's actual deletion.
 
@@ -32,6 +34,7 @@ flowchart LR
   FB["💬 Feedback ack + reply"] --> ES
   FBA["🔔 Feedback inbox alert"] --> ES
   CAL["⏰ Calendar reminder pass"] --> ES
+  SB["🧠 Second Brain coach pass"] --> ES
   ES --> SMTP["📤 SMTP (StartTLS)"] --> INBOX["📬 Inbox"]
 ```
 
@@ -78,13 +81,13 @@ Mail is not optional. The four core values ship without defaults, and the from-a
 
 ## Templates and languages
 
-No template engine and no template files: each mail body is an inline Java text block, HTML only, formatted with String.formatted. With two languages per mail that makes fifteen hardcoded templates sharing the same header, the brand blue, and the year-stamped footer (an odd number rather than an even one because the inbox alert is English only). The nudge's and the calendar reminder's are the only bodies assembled from parts, escaped piece by piece before they reach the frame: the nudge picks its headline and text per trigger and carries numbers read off the account, and the reminder carries the user's own title and note. Every other template branches on the reader's language because a user reads it; that one is addressed to whoever operates the product, runs two sentences, and its payload is a URL.
+No template engine and no template files: each mail body is an inline Java text block, HTML only, formatted with String.formatted. `EmailService` holds fourteen of them, all sharing the same header, the brand blue, and the year-stamped footer. Five mails are written out once per language. The nudge, the calendar reminder and Second Brain have one frame each, filled with text picked by language, and the two Second Brain mails share theirs. Those three frames are the bodies assembled from parts, escaped piece by piece before they reach the frame: the nudge picks its headline and text per trigger and carries numbers read off the account, the reminder carries the user's own title and note, and the Second Brain mails carry the names of the person's habits and goals and, in the review, a paragraph a model wrote. The inbox alert is the one mail written in English only. It is addressed to whoever operates the product, runs two sentences, and its payload is a URL. Every other mail branches on the reader's language because a user reads it.
 
 Language selection is a two-branch decision per mail, made in `UserLanguage.orDefault` so mail and the AI prompts agree: anything starting with "pt" gets Portuguese, everything else (including null) gets English. Signup now saves the language the screen was showing, so the verification mail of a new account arrives in it. The interesting part is where each flow reads the language from:
 
 - The feedback acknowledgement prefers the language captured in the submission's UI context over the profile preference, because the receipt lands immediately and an account created before signup carried a language can still have none until its next boot. Reading the profile first used to send every new account an English receipt.
 - The feedback reply prefers the current profile preference, because a reply can land days later, when the captured context is stale.
-- The calendar reminder reads the profile language too. A scheduled pass sends it, with no request or UI context in sight.
+- The calendar reminder reads the profile language too. A scheduled pass sends it, with no request or UI context in sight. The two Second Brain mails are in the same position and read it the same way.
 
 User-authored and admin-authored text is HTML-escaped before interpolation, so a feedback body cannot inject markup into its own receipt.
 
@@ -104,13 +107,13 @@ One configuration nit carried here for honesty: the yaml default for the reset T
 
 ## Test coverage
 
-No test ever speaks SMTP. The feedback flows mock the JavaMailSender itself and assert on captured messages (recipients, subject, body, and the load-bearing case: a submission survives a throwing send). The deletion flow mocks the EmailService and pins the six-digit format, the hash-only storage, and the discard-on-failure behavior. The inbox alert has its own suite, asserting per recipient rather than by counting sends: every admin alerted exactly once, the submitter never alerted about their own message, no feedback text anywhere in the body, and a throwing receipt still leaving the console alerted. The resend flow arrived with its own suite, and one detail there is worth copying rather than rediscovering: it is the only mail test that is NOT `@Transactional`, because the send hangs off `afterCommit` and a test transaction that rolls back never commits, so every assertion about a mail going out would have passed against a service that sends nothing. Its negative assertions read the stored row rather than counting invocations, since the registration mail is async and racing it makes a coin toss of `verifyNoInteractions`. The calendar reminder brought two suites. `CalendarReminderEmailIT` drives the pass against a mocked `EmailService` for an owner in Sao Paulo, so a reminder worked out in the server's zone would land three hours off and fail every boundary. It covers the grace hour, the 24-hour cut, both preferences, the click and the completion that cancel a mail, an unverified address, a failed send tried again, the daily cap, and a task moved while its mail was out. `CalendarReminderMailUnitTest` renders both languages and checks that a line break in a title cannot reach the subject header. The one gap left: the password-reset flow has no dedicated test of its own, so its token-cleanup-on-failure behavior rides on code review alone.
+No test ever speaks SMTP. The feedback flows mock the JavaMailSender itself and assert on captured messages (recipients, subject, body, and the load-bearing case: a submission survives a throwing send). The deletion flow mocks the EmailService and pins the six-digit format, the hash-only storage, and the discard-on-failure behavior. The inbox alert has its own suite, asserting per recipient rather than by counting sends: every admin alerted exactly once, the submitter never alerted about their own message, no feedback text anywhere in the body, and a throwing receipt still leaving the console alerted. The resend flow arrived with its own suite, and one detail there is worth copying rather than rediscovering: it is the only mail test that is NOT `@Transactional`, because the send hangs off `afterCommit` and a test transaction that rolls back never commits, so every assertion about a mail going out would have passed against a service that sends nothing. Its negative assertions read the stored row rather than counting invocations, since the registration mail is async and racing it makes a coin toss of `verifyNoInteractions`. The calendar reminder brought two suites. `CalendarReminderEmailIT` drives the pass against a mocked `EmailService` for an owner in Sao Paulo, so a reminder worked out in the server's zone would land three hours off and fail every boundary. It covers the grace hour, the 24-hour cut, both preferences, the click and the completion that cancel a mail, an unverified address, a failed send tried again, the daily cap, and a task moved while its mail was out. `CalendarReminderMailUnitTest` renders both languages and checks that a line break in a title cannot reach the subject header. The Second Brain pass is tested the way the nudges are, mostly by asserting that nothing is sent. `SecondBrainCoachIT` drives it for one account against a mocked `EmailService`: an account that does not use the page, the switch off, an unverified address, a review already seen, a review mail already recorded for the week, a week that ended more than three days ago, a drift question open for less than two days, the gap and the cap, and a failed send tried again the next morning. `SecondBrainCoachSchedulerUnitTest` covers the hour gate and the kill switch, and `EmailServiceSecondBrainTest` renders both mails in both languages and checks that a name cannot break the HTML. The one gap left: the password-reset flow has no dedicated test of its own, so its token-cleanup-on-failure behavior rides on code review alone.
 
 ## Engagement mail is opt-out
 
 The switch was built before the sender, deliberately: a nudge is the first mail in this product that nobody asked for, and building consent after the thing that needs it is how a product ends up mailing people who cannot make it stop.
 
-The state is one boolean and one token in a `notification_preferences` table, keyed by user. A table rather than two columns on `users`, because `users` is loaded in full by the security filter on every authenticated request and those columns would be read thousands of times a day to answer a question a nightly job asks. Since V40 the same row also holds the calendar reminder settings, which are separate switches with their own defaults (see [Calendar reminders](#calendar-reminders)).
+The state is one boolean and one token in a `notification_preferences` table, keyed by user. A table rather than two columns on `users`, because `users` is loaded in full by the security filter on every authenticated request and those columns would be read thousands of times a day to answer a question a nightly job asks. Since V40 the same row also holds the calendar reminder settings, which are separate switches with their own defaults (see [Calendar reminders](#calendar-reminders)), and since V49 the opt-in for Second Brain mail, which starts off (see [Second Brain mail](#second-brain-mail)). The unsubscribe link turns that one off together with the nudges.
 
 The default is on. These are messages about the reader's own routine — a streak about to break, a goal running out of days — rather than offers, and they carry one-click opt-out; a default of off would mean the feature only ever reaches people who go looking for it in settings. Absence of a row means the default, so nothing was backfilled and no token exists until the first mail needs one.
 
@@ -199,12 +202,45 @@ The task's title is the subject, "Reminder: …" or "Lembrete: …", with contro
 
 The pass checks in after each cycle through its own heartbeat (`REMINDER_HEARTBEAT_URL`, blank by default), the same inverted check the snapshot and nudge jobs use. A reminder job that stops looks like a quiet day, and the first anyone hears of it is a missed appointment. With the flag on, expect a check-in every five minutes.
 
+## Second Brain mail
+
+Second Brain sends two mails: the review that closes the week, and a question about a habit or a goal the person is drifting from. Both are opt-in. `notification_preferences.second_brain_email` is false for every account until its owner turns it on, on the Second Brain page or in the notification settings, because a mail that names somebody's habits is not something to start sending when a release ships. These are the first mails here with that default. The nudges are opt-out, and each reminder was asked for by the person who set it.
+
+### The pass
+
+`SecondBrainCoachScheduler` runs like the nudge scheduler: an hourly cron, at minute 15, that acts in the timezones where the local hour equals `second-brain.coach.local-hour`, 8 by default. It hands each account there to `SecondBrainCoachService.considerAccount`, the split the nudges have between their scheduler and `EngagementNudgeService`. Nothing happens for an account that does not use Second Brain. For the others the service first does two things that involve no mail. It writes the week's review when that is missing, and it writes the drift questions that are due. The [Second Brain topic](/architecture/second-brain) covers both. Then it considers one mail.
+
+### When a mail goes
+
+Before either mail, the switch has to be on, the address verified, and the engagement daily cap has to have room.
+
+| Mail | Goes when | Held back when |
+|------|-----------|----------------|
+| Weekly review | The review of the last closed week exists and the person has not seen it on the page | The week ended more than 3 days ago, or a mail of this kind was already recorded since the week ended |
+| Drift question | No review mail went in this pass, and a drift question has been open in the app for at least 2 days of the account's calendar about a habit or a goal that is still on the drift list that morning | A drift mail went in the last 7 days, or the account's last mail of any kind is closer than `engagement.min-days-between` |
+
+An account gets one mail per pass at most, and the review comes first. Days gone quiet never mail on their own: the drift mail exists only for a question that is open and unanswered. A question whose habit came back, or whose goal caught up, is not mailed either. It stays open in the app, and the mail goes only for what is still drifting on the morning it is sent.
+
+The limits are the nudges' limits where they fit. Both kinds are recorded in `notification_sends`, as `SECOND_BRAIN_WEEKLY_REVIEW` and `SECOND_BRAIN_DRIFT`, which V49 added to the CHECK on `kind`, so the UNIQUE constraint on account, kind and day covers them. Both wait for room under the nudges' daily cap, which protects the provider's allowance for the mail people are waiting on. The gap between two mails to one account holds the drift mail back and lets the weekly review through. And the order is the same, send first and record second, so a send that fails records nothing and is tried again the next morning.
+
+### What they say
+
+The review's subject carries the week's routine percent, "Your week on Beyou: 81% of your routine" or "Sua semana no Beyou: 81% da rotina", and drops the figure for a week without one. Under the headline "Your week is closed" its body gives the percent against the week before, up to three slipping items by name, how many items held, the goals completed and moved, and the review's paragraph when there is one. The button reads "Open your week". The drift mail carries the open drift questions whose thing is still drifting, three at most and exactly as the app shows them. Its subject names the thing the oldest of them is about, "A question about Gym" or "Uma pergunta sobre Academia", its headline is "Beyou has a question for you" and its button reads "Answer on Beyou".
+
+Both are written in the account's language by `sendSecondBrainWeeklyReview` and `sendSecondBrainDrift`, which share one HTML frame laid out like the nudge's, with a button to `/second-brain` and the unsubscribe link. One link serves all three kinds of mail that carry it: following it turns off the nudges and the Second Brain mails together, and either comes back on in the settings. The footer of a Second Brain mail says that the link stops the routine mails too. Neither mail carries a mood figure, because `SecondBrainReviewMail`, the record the review mail is built from, has no field for one. The names in them are the person's own words, escaped like every other user text here.
+
+### On by default, with a kill switch
+
+`second-brain.coach.enabled` (`SECOND_BRAIN_COACH_ENABLED`) defaults to true. The nudge sender ships off so that the privacy policy can describe it before it starts. This pass mails nobody who did not ask, so there is no such ordering to protect, and the flag is there for an incident. The `test` and `e2e` profiles turn it off. One account's failure is logged and the pass goes on, the nudge pass's posture.
+
+The pass checks in after each cycle through its own heartbeat (`SECOND_BRAIN_COACH_HEARTBEAT_URL`, blank by default), the same inverted check the snapshot, nudge and reminder jobs use. A pass that stops looks like a week in which nobody drifted.
+
 ## What could be improved
 
 | Area | Current state | Note |
 |------|--------------|------|
 | Retry | Single attempt everywhere except the reminder pass, which tries an unmarked task again five minutes later | An outbox table or provider-side retry would remove the GlitchTip-as-retry-bell pattern |
 | Reset/deletion sending thread | Request thread waits on SMTP | Moving to the async listener pattern the feedback flows use would cut response latency |
-| Templates | Fifteen inline HTML blocks | The nudge and the calendar reminder each added their own, and their chrome is a copy of the others'. Extracting the shared frame would shrink the duplication; a template engine is still overkill |
+| Templates | Fourteen inline HTML blocks | The nudge, the calendar reminder and Second Brain each added a frame of their own, and their chrome is a copy of the others'. Extracting the shared frame would shrink the duplication; a template engine is still overkill |
 | Reset flow tests | None | The only mail flow without direct coverage |
 | Verification token at rest | Stored in plaintext on the users row | The reset token is a BCrypt hash in `{UUID}.{raw}` form; a database read hands out email verification for free. Aligning the two breaks every link already sitting in an inbox, so it wants its own change |

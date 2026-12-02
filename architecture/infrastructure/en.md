@@ -53,7 +53,7 @@ Each app gets its own namespace, and each namespace gets the same three fences: 
 | **glitchtip** | the error tracker, with its Valkey |
 | **ingress** | Traefik |
 
-The backend runs as **one replica with the Recreate strategy**, on purpose. The uploads live on a local-path volume that only one pod can mount, and the six `@Scheduled` jobs must not run twice. Both have to change before a second replica makes sense.
+The backend runs as **one replica with the Recreate strategy**, on purpose. The uploads live on a local-path volume that only one pod can mount, and the seven `@Scheduled` jobs must not run twice. Both have to change before a second replica makes sense.
 
 The database is a CloudNativePG cluster named `pg`: one PostgreSQL 17 instance holding one database and one role per app, with the roles declared in Git and reconciled by the operator. Beyou's database is `beyou`, owned by its own role; a second, read-only role exists only so Grafana's product dashboard can query it without being able to change anything.
 

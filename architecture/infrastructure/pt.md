@@ -53,7 +53,7 @@ Cada app ganha o seu próprio namespace, e cada namespace ganha as mesmas três 
 | **glitchtip** | o rastreador de erros, com o seu Valkey |
 | **ingress** | Traefik |
 
-O backend roda com **uma réplica e a estratégia Recreate**, de propósito. Os uploads ficam num volume local-path que só um pod consegue montar, e os seis jobs `@Scheduled` não podem rodar duas vezes. As duas coisas precisam mudar antes que uma segunda réplica faça sentido.
+O backend roda com **uma réplica e a estratégia Recreate**, de propósito. Os uploads ficam num volume local-path que só um pod consegue montar, e os sete jobs `@Scheduled` não podem rodar duas vezes. As duas coisas precisam mudar antes que uma segunda réplica faça sentido.
 
 O banco é um cluster CloudNativePG chamado `pg`: uma instância PostgreSQL 17 com um banco e um role por app, com os roles declarados no Git e reconciliados pelo operador. O banco do Beyou é o `beyou`, dono do seu próprio role; um segundo role, somente leitura, existe só para que o dashboard de produto do Grafana consiga consultá-lo sem poder mudar nada.
 

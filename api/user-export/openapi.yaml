@@ -18,12 +18,13 @@ paths:
         `notIncluded` with the reason, so the file can be read as a whole.
 
         Top-level keys: `exportedAt`, `profile` (with the uploaded photo as base64,
-        `engagementEmails`, `reminders` and `linkedSignIns`), `categories`, `habits`,
+        `engagementEmails`, `secondBrainEmails`, `reminders` and `linkedSignIns`),
+        `categories`, `habits`,
         `goals` (with `parentId` and `archivedAt`), `tasks`, `routines` (`type` is
         DAILY or LIST, items carry `orderIndex`), `feedback`, `agentChats`,
         `checkHistory` (the last 366 days), `moodEntries` (notes in full),
-        `calendarTasks`, `quickNotes`, `secondBrain` (`facts`, `questions`,
-        `insight`, `sources`), `notebook` (`pages`, `board`, `flashcards`,
+        `calendarTasks`, `quickNotes`, `secondBrain` (`facts`, `questions`, `notes`,
+        `insight`, `sources`, `weeklyReviews`), `notebook` (`pages`, `board`, `flashcards`,
         `flashcardReviews`, `sources`, `bookHighlights`, `studyChats`, `studyOutputs`,
         `roadmapDrafts`,
         `studyCycles` with each cycle's week, topics, blocks, lap progress and closed
@@ -35,7 +36,8 @@ paths:
         `profile.reminders` is the calendar reminder settings: `emails`,
         `browserNotifications` and `defaultTime` (HH:mm). An account that never
         opened the settings exports the defaults, all on and 09:00, the same way
-        `engagementEmails` exports true.
+        `engagementEmails` exports true. `secondBrainEmails` is the opt-in for Second
+        Brain mail and exports false for an account that never turned it on.
 
         `calendarTasks` holds every calendar task, done or not, oldest day first:
         `id`, `title`, `note`, `date`, `time` (null when untimed), `advanceMinutes`,
@@ -55,11 +57,18 @@ paths:
         typed, ANSWER for one learned from an answer), `createdAt` and `updatedAt`.
         `questions` is every question the page asked, oldest first, closed ones
         included, with `id`, `kind`, `text`, `status`, `answer`, `createdAt` and
-        `answeredAt`. The answers travel because an answer is something the person
+        `answeredAt`. A question still waiting its turn is in the list too, with the
+        status WAITING, which no other route sends. The answers travel because an answer is something the person
         wrote. `insight` is the overview on record (`text`, `verdict`,
         `generatedAt`), or null for an account that never had one. `sources` lists
         all six switches with the value in effect, so the file says what Second
         Brain was allowed to read even where the person never touched a switch.
+        `notes` is every note about a habit, goal, routine or category, with the
+        type and name of its thing, where it came from and its dates.
+        `weeklyReviews` is every stored weekly review, oldest first and a year of
+        them at most, each as the Second Brain API returns it: the week's numbers,
+        the model's paragraph when there is one, the intention the person wrote and
+        when they first saw it. One query reads them all.
 
         `notebook.sources` carries each source's `id`, `pageId`, `kind`, `title`,
         `url`, `hasFile`, `fileSize`, `readingPage` and `addedAt`. `hasFile` says
