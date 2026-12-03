@@ -397,9 +397,9 @@ The snapshot scheduler runs per timezone, using each account's own timezone colu
 
 ## Second Brain
 
-**Product role**: the page that tells a person whether they are on course toward what they said they want, or drifting. It keeps four things: the switches for what it may read, a short profile, the questions it asked with their answers, and the last overview it wrote. The rules and the class that owns each are in the [Second Brain topic](/architecture/second-brain).
+**Product role**: the page that tells a person whether they are on course toward what they said they want, or drifting. It keeps six things: the switches for what it may read, a short profile, the questions it asked with their answers, the last overview it wrote, dated notes about the person's habits, goals, routines and categories, and one review for each closed week. The rules and the class that owns each are in the [Second Brain topic](/architecture/second-brain).
 
-Four tables arrived together in V45.
+Four tables arrived together in V45. The notes followed in V47 and the weekly reviews in V49.
 
 **SecondBrainSourceSetting** (table second_brain_sources): one row per account and source the person has touched.
 
@@ -422,13 +422,13 @@ Four tables arrived together in V45.
 
 | Field | Type | Notes |
 |-------|------|-------|
-| kind | SecondBrainQuestionKind (varchar 24) | PROFILE_OBJECTIVES, PROFILE_LIKES, PROFILE_ABOUT, CHECK_IN, FOLLOW_UP or NEW_THING. The enum carries the fixed wording of the first four in English and Portuguese, and NEW_THING's three wordings (habit, goal, routine) with the thing's name filled in |
+| kind | SecondBrainQuestionKind (varchar 24) | PROFILE_OBJECTIVES, PROFILE_LIKES, PROFILE_ABOUT, CHECK_IN, FOLLOW_UP, NEW_THING or, since V49, DRIFT. The enum carries the fixed wording of the first four in English and Portuguese, NEW_THING's three wordings (habit, goal, routine) with the thing's name filled in, and DRIFT's two, a habit's with its name and how many of the last times it was done and a goal's with its name |
 | text | String (300) | Stored in the language the account read Beyou in when the question was asked |
-| status | SecondBrainQuestionStatus (varchar 12) | OPEN, ANSWERED or SKIPPED, default OPEN |
+| status | SecondBrainQuestionStatus (varchar 12) | OPEN, ANSWERED or SKIPPED, default OPEN. Since V49 also WAITING, for a NEW_THING question created while five were open. It is stored and never sent to a client, and a refill turns it OPEN when there is room |
 | answer | String (2000), nullable | What the person wrote back. Null while OPEN and for a SKIPPED question |
 | createdAt | Instant | |
 | answeredAt | Instant, nullable | Set when answered. A skipped question keeps it null |
-| subjectType / subjectId | SecondBrainSubjectType (varchar 16) / UUID, nullable | The habit, goal or routine a NEW_THING question asks about, null on every other kind. Added in V47, so a thing is asked about once and its open question goes when it is deleted |
+| subjectType / subjectId | SecondBrainSubjectType (varchar 16) / UUID, nullable | The habit, goal or routine a NEW_THING question asks about, or the habit or goal of a DRIFT question. Null on every other kind. Added in V47, so a thing is asked about once and its open question goes when it is deleted |
 
 **SecondBrainInsight** (table second_brain_insights): the generated overview, one row per account, keyed by the account's id and replaced on every rewrite.
 
@@ -450,14 +450,28 @@ Four tables arrived together in V45.
 | origin | SecondBrainNoteOrigin (varchar 16) | USER, ANSWER or ASSISTANT. Never updated, like a fact's |
 | createdAt / updatedAt | Instant | createdAt places the note on its thing's timeline |
 
+**SecondBrainWeeklyReview** (table second_brain_weekly_reviews, V49): one row per account and closed week, with `UNIQUE (user_id, week_start)`.
+
+| Field | Type | Notes |
+|-------|------|-------|
+| weekStart | LocalDate | The Monday of the week the review closes, on the account's own calendar |
+| facts | JSON in a text column | The week as it stood when the review was written: the routine counts with seven days, the goals completed, moved and behind, the areas and the mood average. Two more values are read only by the server: how many items held steady in all, which the mail quotes, and a map from goal id to value, which the next review compares against to say which goals moved |
+| text | String (700), nullable | The model's paragraph over those facts. Null when the AI side was not in use or the call failed |
+| intention | String (200), nullable | What the person said they want from the week after this one |
+| seenAt | Instant, nullable | When the person first saw the review on the page. The morning dialog and the weekly mail both read it |
+| createdAt | Instant | |
+
 - **A missing switch is the default.** Routines, goals and mood are on, and calendar, notebook and ideas are off. The default lives in the `SecondBrainSource` enum and `SecondBrainStore.effectiveSources` is the only reader, so nothing was backfilled and a source added later needs no rows either. The row is read through JPA and written only by a native `INSERT ... ON CONFLICT`, because two toggles of a switch with no row yet would otherwise both insert.
-- **`userId` is a bare id on all five**, not a mapped relation. Nothing here needs the account itself, and the foreign key and its cascade live in the migration.
-- **At most 20 facts and 5 open questions per account.** The writes that decide from everything the account holds (a new fact, a refill of the questions, the facts learned from an answer) take a transaction-scoped advisory lock keyed on the account first (`pg_advisory_xact_lock(hashtext('second-brain:' + userId))`). A new account has no row to lock, and without the lock a page that mounts twice would ask every starter question twice.
+- **`userId` is a bare id on all six**, not a mapped relation. Nothing here needs the account itself, and the foreign key and its cascade live in the migration.
+- **At most 20 facts and 5 open questions per account.** The writes that decide from everything the account holds (a new fact, a refill of the questions, the facts learned from an answer) take a transaction-scoped advisory lock keyed on the account first (`pg_advisory_xact_lock(hashtext('second-brain:' + userId))`). A new account has no row to lock, and without the lock a page that mounts twice would ask every starter question twice. A WAITING question does not count toward the five.
+- **A DRIFT question is rationed.** Two can be open at once. No thing is asked about twice inside 21 days, and a thing whose DRIFT question is still open gets no new one however old that question is.
 - **Closed questions are kept.** The starter rule ("never ask this question twice") and the follow-up prompt ("do not repeat yourself") both read them. A question closes once, because answer and skip read it under a row lock.
-- **The overview row is also the opt-in.** `SecondBrainStore.hasInsight` is how the service knows the person has asked for a first overview, and until that row exists no model is called for the questions or the answers.
-- Every lookup of a fact or a question is by id and owner together (`findByIdAndUserId`, `lockByIdAndUserId`), so someone else's row reads exactly like one that does not exist: 404 `SECOND_BRAIN_FACT_NOT_FOUND` or `SECOND_BRAIN_QUESTION_NOT_FOUND`. It is the third domain to answer that way, after the calendar and the Ideas board.
+- **The overview row is also the opt-in.** `SecondBrainStore.hasInsight` is how the service knows the person has asked for a first overview, and until that row exists no model is called for the questions, the answers or a weekly review's paragraph. `DELETE /second-brain/insight` deletes the row, which turns the AI side off again and leaves every other table as it is. An overview refresh that was already running when the person turned it off does not put the row back.
+- Every lookup of a fact or a question is by id and owner together (`findByIdAndUserId`, `lockByIdAndUserId`), so someone else's row reads exactly like one that does not exist: 404 `SECOND_BRAIN_FACT_NOT_FOUND` or `SECOND_BRAIN_QUESTION_NOT_FOUND`. Notes and weekly reviews are looked up the same way and answer `SECOND_BRAIN_NOTE_NOT_FOUND` and `SECOND_BRAIN_REVIEW_NOT_FOUND`. It is the third domain to answer that way, after the calendar and the Ideas board.
 - Two indexes: `(user_id)` on the facts, which every read and the count behind the limit use, and `(user_id, status)` on the questions, for the page's open list and the refill's count.
-- The profile is the one part read outside the page: the assistant's system prompt carries it on every turn (see [AI agent chats](#ai-agent-chats)).
+- **A review is a closing.** Its numbers are stored once and a later check for one of its days does not rewrite them. An account keeps 52, and the oldest is deleted when a 53rd is written. A week with nothing asked and no goal completed or moved gets no row.
+- **Patterns and drift have no table.** Both are computed from the routine snapshots, the goals and the mood levels on every read of the page.
+- Three parts are read outside the page. The assistant's system prompt carries the profile on every turn, and the intention of the last weekly review when there is one (see [AI agent chats](#ai-agent-chats)). The daily briefing reads whether the newest review is still unseen, next to the drift list.
 - The journal has no column here and is never copied here. Mood levels are read at request time through a query that does not select the note.
 - `ON DELETE CASCADE` from `users` on all five, like `quick_notes`. None of this has a meaning past the account it describes.
 - Deliberately not cached, like quick notes and mood. Every read is one indexed query over a few dozen short rows, and a switch flipped on the phone has to show on the web at the next read.
@@ -606,7 +620,7 @@ resolution rule these rows feed.
 - **Chat** (table chats): belongs to a User, has a title and userContextInChat, a 1000-character chat-scoped memory the model rewrites as the conversation evolves. The user entity still carries the 2000-character account-wide note (userContext) the model used to write; it is read-only now, see the User table.
 - **AgentMessage** (table agent_message): deliberately has no JPA relationship to Chat, just a chatId column with the cascade owned by a database FK. Each message stores its role, a JSON array of content segments, and a sequenceId, unique per chat, which makes ordering explicit instead of timestamp-dependent.
 - Spring AI manages its own spring_ai_chat_memory table for the model's short-term window; it has no JPA entity.
-- Every turn's system prompt also carries the person's Second Brain profile and the names of the things they have notes about. Those are not agent state: they live in second_brain_facts and second_brain_notes (above). The model adds to them through `rememberAboutUser` and `rememberAboutItem` but cannot edit or delete them, and clearing all conversations leaves them in place.
+- Every turn's system prompt also carries the person's Second Brain profile, the names of the things they have notes about, and the intention of their last weekly review when it has one. Those are not agent state: they live in second_brain_facts, second_brain_notes and second_brain_weekly_reviews (above). The model adds to them through `rememberAboutUser` and `rememberAboutItem` but cannot edit or delete them, and clearing all conversations leaves them in place.
 
 ## Auth and account entities
 
@@ -617,12 +631,12 @@ Five small entities hang off the account. Three hold hashes for the security flo
 | RefreshToken | refresh_tokens | Hash of the 15-day refresh token, expiry, revokedAt |
 | PasswordResetToken | password_reset_tokens | Hash of the reset token, expiry, usedAt |
 | AccountDeletionCode | account_deletion_codes | BCrypt hash of a six-digit code, expiry, usedAt, and an attempts counter that kills the code after a few wrong guesses |
-| NotificationPreferences | notification_preferences | Whether the account may be sent engagement mail, the token an unsubscribe link carries, and since V40 how calendar reminders reach the account (columns below). OneToOne rather than ManyToOne, keyed by the user's own id via `@MapsId` so the key and the association cannot disagree |
-| NotificationSend | notification_sends | One row per engagement mail actually sent: the kind, and the RECIPIENT'S local date rather than the server's. A UNIQUE constraint on (user, kind, day) is what stops the hourly pass mailing the same thing twice; the same rows answer the per-account gap and the global daily cap |
+| NotificationPreferences | notification_preferences | Whether the account may be sent engagement mail, the token an unsubscribe link carries, since V40 how calendar reminders reach the account, and since V49 whether Second Brain may mail it (columns below). OneToOne rather than ManyToOne, keyed by the user's own id via `@MapsId` so the key and the association cannot disagree |
+| NotificationSend | notification_sends | One row per engagement mail actually sent, and since V49 per Second Brain mail (`SECOND_BRAIN_WEEKLY_REVIEW`, `SECOND_BRAIN_DRIFT`): the kind, and the RECIPIENT'S local date rather than the server's. The kind is a varchar with a CHECK listing the `NudgeKind` names, so a new kind needs a migration beside it. A UNIQUE constraint on (user, kind, day) is what stops the hourly pass mailing the same thing twice; the same rows answer the per-account gap and the global daily cap |
 
 E-mail verification is the exception: it lives as columns on the users table rather than as its own entity. That also means the token sits there in plaintext, unlike the reset and deletion tokens beside it, which are stored as BCrypt hashes.
 
-The unsubscribe token is stored raw too, and that one is a decision rather than an inheritance. The three above are one-shot secrets, so a hash is free. An unsubscribe token is stable — every engagement mail for the rest of the account's life links to it — and a hash cannot be un-hashed to build that link, so hashing would force a new token per send and kill the link in every message already delivered. A row's absence means the account has never been mailed and never opened the setting; readers must treat that as opted in.
+The unsubscribe token is stored raw too, and that one is a decision rather than an inheritance. The three above are one-shot secrets, so a hash is free. An unsubscribe token is stable: every engagement mail for the rest of the account's life links to it, and a hash cannot be un-hashed to build that link, so hashing would force a new token per send and kill the link in every message already delivered. A row's absence means the account has never been mailed and never opened the setting; readers must treat that as opted in to the nudges and the reminders, and as opted out of Second Brain mail.
 
 Unlike the three token tables, this one has no expiry and no single-use marker: a preference is not spent by being used.
 
@@ -631,14 +645,15 @@ Unlike the three token tables, this one has no expiry and no single-use marker: 
 | Column | Type | Default | Notes |
 |--------|------|---------|-------|
 | user_id | UUID | | Primary key and foreign key to `users` |
-| engagement_email | boolean | true | Engagement nudges. The one switch the unsubscribe link flips |
+| engagement_email | boolean | true | Engagement nudges. The unsubscribe link turns it off |
+| second_brain_email | boolean | false | The Second Brain mails: the weekly review and the drift question. The only switch here that starts off, because a mail naming somebody's habits is opt-in. The unsubscribe link turns it off too |
 | reminder_email | boolean | true | The calendar's fallback mail for a reminder nobody reacted to. Independent of `engagement_email`: turning off nudges nobody asked for must not silence a reminder somebody set |
 | reminder_web | boolean | true | Browser notifications for calendar reminders. Stored so the choice follows the account; each browser still grants its own permission, and only the client reads it |
 | reminder_default_time | time | 09:00 | When a calendar task with no time of its own reminds, before its advance is taken off |
 | unsubscribe_token | String (64) | | Stored raw, for the reason above |
 | created_at / updated_at | Instant | | |
 
-The three reminder columns arrived in V40 with constant defaults, and a missing row reads as those same defaults, so `NotificationPreferencesService` and the migration have to agree on them. The calendar reads the settings without creating a row, inside read-only transactions where `getOrCreate` could not insert.
+The three reminder columns arrived in V40 with constant defaults, and a missing row reads as those same defaults, so `NotificationPreferencesService` and the migration have to agree on them. `second_brain_email` arrived in V49 the same way, with false as its default. The calendar reads the settings without creating a row, inside read-only transactions where `getOrCreate` could not insert.
 
 ## XP progression system
 
@@ -689,6 +704,7 @@ sequenceDiagram
 - `narrative_status` is `PENDING | READY | UNAVAILABLE`, a varchar with a CHECK, following V19 and V27. None of the three means something went wrong. The facts half always answers, so a null narrative is an ordinary state, and the clients render their own translated copy.
 - Generated **on demand**, at the first dashboard open, and deliberately not in the nightly day-close pass. That pass walks every account that exists. A model call inside it would spend the quota of people who open the app on people who do not, and it would write the "today" half at 02:00, before anything about today had happened. An account that never opens the dialog creates no row at all.
 - `briefing_date` is the account's own day, resolved through `UserDateResolver` like every other date in this schema.
+- **Second Brain's part is not stored here either.** The response's `secondBrain` field (an unseen weekly review and the drift list) is read from Second Brain's own tables and the snapshots on every briefing, and the narrator's prompt does not carry it.
 - **No new write path for the items themselves.** Each open item carries the `snapshotId` and `snapshotCheckId` that `POST /routine/snapshot/check` and `/skip` already take. The retroactive rules (XP decay, the outcome stamped on the snapshot's own date, the ownership check) stay in the one service that already enforces them.
 
 ## Cascade and deletion rules
@@ -711,8 +727,8 @@ Understanding the cascades matters most at account deletion, which relies on the
 | User (DB level) | StudyCycle, StudySession | ON DELETE CASCADE | The other five study cycle tables cascade through `study_cycles`, so account deletion takes all seven |
 | StudyCycle (DB level) | Its days, topics, blocks, lap blocks and closed laps; StudySession.cycle_id | ON DELETE CASCADE, and SET NULL for the session | Deleting a cycle takes everything under it. A logged session stays as the topic's history |
 | User (DB level) | FocusCycle, FocusMicroTask, FederatedIdentity, MoodEntry, CalendarTask, QuickNote, NotificationPreferences, NotificationSend rows | ON DELETE CASCADE | Handled by the database FK |
-| User (DB level) | SecondBrainSourceSetting, SecondBrainFact, SecondBrainQuestion, SecondBrainInsight, SecondBrainNote rows | ON DELETE CASCADE | Handled by the database FK. The switches, the profile, the questions with their answers, the overview and the notes all go with the account |
-| Habit, Goal, DiaryRoutine, Category (service level) | SecondBrainNote rows about them | Moved, never deleted | `SecondBrainHooks` in the delete's own transaction. There is no FK, since a note's subject can be any of four tables. A habit or goal hands its notes to its first category by name; a routine, a category, or a habit or goal with no category turns them LOOSE. An open NEW_THING question about the thing is deleted |
+| User (DB level) | SecondBrainSourceSetting, SecondBrainFact, SecondBrainQuestion, SecondBrainInsight, SecondBrainNote, SecondBrainWeeklyReview rows | ON DELETE CASCADE | Handled by the database FK. The switches, the profile, the questions with their answers, the overview, the notes and the weekly reviews all go with the account |
+| Habit, Goal, DiaryRoutine, Category (service level) | SecondBrainNote rows about them | Moved, never deleted | `SecondBrainHooks` in the delete's own transaction. There is no FK, since a note's subject can be any of four tables. A habit or goal hands its notes to its first category by name; a routine, a category, or a habit or goal with no category turns them LOOSE. A NEW_THING question about the thing, open or waiting, is deleted, and so is an open DRIFT question |
 | Task (DB level) | QuickNote.converted_task_id | ON DELETE SET NULL | The archived note stays and stops pointing at the task. Deleting a task is never blocked by the post-it it came from |
 | ItemGroup (DB level) | item_group_days rows | ON DELETE CASCADE | The days mean nothing without the item. The account-deletion runbook deletes item groups in bulk SQL, which a plain FK would block |
 | ItemGroup (DB level) | FocusMicroTask rows, and FocusCycle.item_group_id | ON DELETE CASCADE, and SET NULL for the cycle | A micro-task means nothing without its item. A finished cycle stays on the record with its minutes |
@@ -780,6 +796,7 @@ flowchart LR
     second_brain_questions
     second_brain_insights
     second_brain_notes
+    second_brain_weekly_reviews
   end
 
   subgraph notebook["Study notebook"]

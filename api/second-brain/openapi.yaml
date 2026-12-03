@@ -5,22 +5,34 @@ info:
   description: |
     The Second Brain page: what Beyou understands about the caller's life, the questions it still
     has, the short profile every assistant conversation reads, the dated notes it keeps about the
-    caller's habits, goals, routines and categories, and the switches for what it may read. The page answers one question, whether the person is on course toward what they said
-    they want or drifting away from it. Every route is authenticated by the default rule and
-    scoped to the caller.
+    caller's habits, goals, routines and categories, and the switches for what it may read. Since
+    step three it also looks back: a review closes each week, eight weeks of routine history are
+    read for patterns, and the page names what the person is drifting away from. The page answers
+    one question, whether the person is on course toward what they said they want or drifting
+    away from it. Every route is authenticated by the default rule and scoped to the caller.
 
-    **One read draws the page.** `GET /second-brain` returns all nine blocks (the overview, the
-    open questions, the goals ahead, routine adherence, the life areas, the profile, the memory,
-    the old hidden note under review and the six switches) and writes nothing. Every percentage and every verdict in it is computed on the
+    **One read draws the page.** `GET /second-brain` returns all twelve blocks (the overview, the
+    drift list, the weekly review, the patterns, the open questions, the goals ahead, routine
+    adherence, the life areas, the profile, the memory, the old hidden note under review and the
+    six switches) and writes nothing. Every percentage and every verdict in it is computed on the
     server, so the web app and the phone app cannot round the same week two ways.
 
-    **Three routes can call a model, and the others never do.** `POST /second-brain/questions/refill`,
-    `POST /second-brain/questions/{id}/answer` and `POST /second-brain/insight/refresh` spend one
-    `second-brain` rate-limit bucket between them, 30 calls per user per hour. It has the
-    assistant's quota shape under a key of its own, so Second Brain never eats the assistant's
-    budget, and one key covers the three routes so that alternating between them buys no second
-    budget. The page read falls under the `read` tier, and the switches, the facts and a skip
-    under `write`.
+    **Four routes can call a model, and the others never do.** `POST /second-brain/questions/refill`,
+    `POST /second-brain/questions/{id}/answer`, `POST /second-brain/insight/refresh` and
+    `POST /second-brain/reviews/write` spend one `second-brain` rate-limit bucket between them,
+    30 calls per user per hour. It has the assistant's quota shape under a key of its own, so
+    Second Brain never eats the assistant's budget, and one key covers the four routes so that
+    alternating between them buys no second budget. The page read and the review list fall under
+    the `read` tier. The switches, the facts, a skip, a review marked as seen, an intention and
+    turning the AI side off fall under `write`.
+
+    **Reviews, patterns and drift are numbers.** The server counts them from the routine
+    snapshots, the goals and the mood levels, with every threshold a named constant. The model
+    writes one paragraph over a review's finished facts, and only for an account whose AI side is
+    in use. With no model the review arrives without its paragraph and everything else in step
+    three works the same. A week runs Monday to Sunday on the account's own calendar. Patterns
+    and drift are computed on each page read and stored nowhere. A review is stored once, as the
+    week stood when it was written.
 
     **The model calls have no tools.** Each one is a stateless structured call to the shared LLM
     endpoint with no memory and no advisors, so all the model can return is text, and the server
@@ -32,12 +44,15 @@ info:
 
     **Nothing on this page reaches the model until the person asks for a first overview.** The
     overview refresh is the opt-in. The page offers the first one as a button with the AI privacy
-    notice beside it and never writes it unprompted. The other two model-backed routes check on
+    notice beside it and never writes it unprompted. The other three model-backed routes check on
     the server that an overview row exists for the account before they call the model
     (`SecondBrainService.aiInUse`). Until then a refill writes no follow-up, an answer to a
-    starter question is kept word for word as one profile fact, and an answer to a check-in adds
-    nothing to the profile. The rule lives on the server so that a client cannot start the AI
-    side by accident and a new client cannot forget to ask.
+    starter question is kept word for word as one profile fact, an answer to a check-in adds
+    nothing to the profile, and a weekly review is stored without its paragraph. The rule lives
+    on the server so that a client cannot start the AI
+    side by accident and a new client cannot forget to ask. `DELETE /second-brain/insight` turns
+    the AI side off again by deleting that row, and the page is back to the state before the
+    first overview.
 
     That rule covers this page's own model calls. The profile is also added to the assistant's
     system prompt on every turn, so a person who uses the assistant sends their profile lines to
@@ -57,13 +72,17 @@ info:
     row the caller does not own answers 404 (`SECOND_BRAIN_FACT_NOT_FOUND`,
     `SECOND_BRAIN_QUESTION_NOT_FOUND`), exactly like an id nobody ever used. A full profile
     answers 409 `SECOND_BRAIN_FACT_LIMIT_REACHED`, and a question already answered or skipped
-    answers 409 `SECOND_BRAIN_QUESTION_CLOSED`. The statuses come from the two opt-in lists in
-    `GlobalExceptionHandler`, `NOT_FOUND_KEYS` and `CONFLICT_KEYS`, which the calendar and the
-    Ideas board use as well. `AI_UNAVAILABLE` and `INVALID_REQUEST` answer 400.
+    answers 409 `SECOND_BRAIN_QUESTION_CLOSED`. A weekly review follows the same rule: 404
+    `SECOND_BRAIN_REVIEW_NOT_FOUND` for one the caller does not own or that does not exist, and
+    409 `SECOND_BRAIN_REVIEW_CLOSED` for an intention sent to a review whose week ahead is
+    already over. The statuses come from the two opt-in lists in `GlobalExceptionHandler`,
+    `NOT_FOUND_KEYS` and `CONFLICT_KEYS`, which the calendar and the Ideas board use as well.
+    `AI_UNAVAILABLE` and `INVALID_REQUEST` answer 400.
 
     **Writes that decide from everything the account holds take turns.** A new fact (the limit of
-    20), a refill (the starter questions, the daily check-in, the limit of five open questions)
-    and the facts learned from an answer each read first and then write what the read decided.
+    20), a refill (the waiting, starter and drift questions, the daily check-in, the limit of
+    five open questions) and the facts learned from an answer each read first and then write
+    what the read decided.
     Each takes a transaction-scoped Postgres advisory lock keyed on the account before it reads,
     so a page that mounts twice does not ask every starter question twice. An advisory lock,
     because a new account has no row to lock.
@@ -98,12 +117,27 @@ paths:
         Three blocks come from the caller's other data and follow the switches. `goalsAhead` is
         empty when GOALS is off. `routine` is null and `areas` is empty when ROUTINES is off. An
         empty list alone does not say which case it is, so a client reads `sources` to tell
-        "switched off" from "nothing yet". MOOD, CALENDAR, NOTEBOOK and IDEAS feed the prompts
-        only, so turning them on or off changes nothing in this response besides their own entry
-        in `sources`.
+        "switched off" from "nothing yet". CALENDAR, NOTEBOOK and IDEAS feed the prompts only, so
+        turning them on or off changes nothing in this response besides their own entry in
+        `sources`. MOOD adds one thing here, the `MOOD_LINK` pattern.
+
+        Step three added six fields, and a server older than it sends none of them, so a client
+        defaults each one. `review` is the newest stored weekly review, or null before the first.
+        `reviewDue` says that the last closed week's review, or only its paragraph, is still to
+        be written, and the page then calls `POST /second-brain/reviews/write`.
+        `weeks` and `patterns` are read from the eight closed weeks ending with the last closed
+        one, and both are empty when ROUTINES is off. `drift` lists at most three things the
+        person is moving away from: its routine entries need ROUTINES and its goal entries need
+        GOALS. `emailAlerts` is the account's opt-in to Second Brain mail.
+
+        Patterns and drift are computed on this read and stored nowhere, so they change as the
+        days do. The routine snapshots behind them are read once for the whole window, the eight
+        closed weeks plus the current week up to yesterday, and sliced in memory.
 
         "Today" is the account's own day, resolved from its timezone, and the two weeks the
-        routine and areas blocks cover end yesterday.
+        routine and areas blocks cover end yesterday. A week in `review`, `weeks` and `patterns`
+        runs Monday to Sunday on that same calendar, and the last closed week is the one that
+        ended on the most recent Sunday before today.
   /second-brain/sources/{source}:
     put:
       tags:
@@ -384,19 +418,31 @@ paths:
         Decides which questions are due, stores them, and answers the OPEN questions, oldest
         first. No body. The order is fixed:
 
-        1. **Starter questions.** Three fixed questions, one per fact kind. Each is asked when the
+        1. **Waiting questions.** A NEW_THING question created while five questions were open
+           was stored with the server-only status WAITING. Those become OPEN here, oldest first,
+           for as long as there is room. Nothing else opens one: closing a question frees a
+           place, and the next refill fills it.
+        2. **Starter questions.** Three fixed questions, one per fact kind. Each is asked when the
            profile has no fact of its kind and that question was never asked before, answered or
            skipped, so an account meets each one once at most.
-        2. **The daily check-in.** One per day of the account's own calendar, when the ROUTINES
+        3. **Drift questions.** One for each habit or goal in the page's `drift` list, when no
+           DRIFT question about that thing is still open, none was created in the last 21 days,
+           whatever became of it, and fewer than two DRIFT questions are open. An account gets them once it
+           uses the page, meaning it already holds a question of any kind, which only a visit
+           to the page writes.
+           `SecondBrainQuestionKind` has the wording.
+        4. **The daily check-in.** One per day of the account's own calendar, when the ROUTINES
            source is on and a routine runs that day.
-        3. **Follow-ups.** Written by the model from the enabled sources, the profile and the
+        5. **Follow-ups.** Written by the model from the enabled sources, the profile and the
            last 15 questions with what became of each. The model is asked only when an LLM
            endpoint is configured, the account already has an overview, there is room under the
-           limit and no follow-up was stored in the last six hours.
+           limit and no follow-up was stored in the last six hours. The prompt tells the model
+           to leave the habits and goals of the drift list alone, since Beyou asks its own
+           question about each of them.
 
         **No overview yet means no model call.** Asking for the first overview is how a person
         starts the AI side of the page, from a screen that says the text goes to an external AI
-        provider. Before that this route stops after the first two steps, which need no model,
+        provider. Before that this route stops after the first four steps, which need no model,
         and sends nothing of the person's anywhere.
 
         **Never more than five questions are open at once.** More than a handful reads as a form
@@ -406,9 +452,9 @@ paths:
         transaction open and another refill may have stored its own meanwhile. The second one to
         arrive then stores nothing.
 
-        The starter and check-in wording is fixed in English and Portuguese and stored on the
-        question in the language the account reads Beyou in at that moment, so a question reads
-        the same after the person switches language. A follow-up is cut at 300 characters, and
+        The starter, drift and check-in wording is fixed in English and Portuguese and stored on
+        the question in the language the account reads Beyou in at that moment, so a question
+        reads the same after the person switches language. A follow-up is cut at 300 characters, and
         one that repeats one of the last 15 questions word for word is dropped.
 
         A model that fails or runs out of its 45 seconds costs nothing but a warning in the log.
@@ -473,6 +519,14 @@ paths:
           month from now, at most two facts, the model choosing each kind. Most of these answers
           are about today, so the usual result is none. Before the first overview, or with no
           endpoint configured, nothing is learned.
+        - **A new-thing or a drift question** always leaves a note on the habit, goal or routine
+          it names. With the model in use, the answer is split into notes on that thing, and
+          anything lasting about the person goes to the profile. The model reads a drift answer
+          in a mode of its own, `MODE: DRIFT`, which tells it the person is explaining why they
+          stopped or fell behind. Before the first overview, with
+          no endpoint configured, on a failed call or on an empty split, the answer itself
+          becomes one note, cut to 500 characters. `notes` in the response lists what was
+          written.
 
         **`learned` may be empty, and that is not an error.** The answer held nothing lasting, or
         the model was not in use for a check-in or follow-up answer, or the profile is already at
@@ -481,9 +535,9 @@ paths:
         closed and the answer is stored. Facts are added in the order the answer gave them, as
         many as fit under the limit, each with origin ANSWER.
 
-        Answering never changes a routine, a habit or a task. After a check-in or a follow-up the
-        clients offer to hand the question and the answer to the assistant as a draft message,
-        and the assistant acts only once the person sends it.
+        Answering never changes a routine, a habit or a task. After a check-in, a follow-up or a
+        drift question the clients offer to hand the question and the answer to the assistant as
+        a draft message, and the assistant acts only once the person sends it.
   /second-brain/questions/{id}/skip:
     post:
       tags:
@@ -534,17 +588,26 @@ paths:
       summary: Write the overview again
       description: |
         Has the model write the overview and answers it, with `stale` false. The account keeps one
-        overview, replaced on every refresh by a single upsert.
+        overview. A first overview creates the row in a single upsert, and a rewrite updates the
+        row it started from.
+
+        A rewrite does not undo a turn-off. The route notes whether the account had an overview
+        before it asks the model. When it had one and `DELETE /second-brain/insight` removed it
+        while the model was writing, the new text is dropped and the answer is still 200, with
+        the empty overview: `text`, `verdict` and `generatedAt` null and `stale` true.
 
         **The first call is the opt-in to the AI side of the page.** This route is the only one
         that sends the person's data to the model for an account with no overview yet. Once it
-        has stored one, refills may write follow-ups and answers may be read for facts. The page
+        has stored one, refills may write follow-ups, answers may be read for facts and a weekly
+        review gets its paragraph. `DELETE /second-brain/insight` undoes it. The page
         reaches the first call through a button, "Write my overview", with a notice beside it
         saying that the overview and some of the questions are written by an external AI
         provider, from the sources switched on, the profile lines and the answers.
 
-        The model is given one data block: a section for each enabled source, the profile, and
-        the person's latest answers, up to eight, each cut to 300 characters. It returns a verdict
+        The model is given one data block: a section for each enabled source, the patterns of
+        the last eight weeks, the drift list, this week's intention when the last review has
+        one, the profile, and the person's latest answers, up to eight, each cut to 300
+        characters. It returns a verdict
         and a text. The verdict is read leniently and anything unrecognised becomes TOO_EARLY,
         because a verdict the model did not clearly give must not be shown as one. The text is
         collapsed to one paragraph and cut at the last whole sentence that fits in 900 characters.
@@ -558,6 +621,203 @@ paths:
         existing overview stale and `aiAvailable` true. That second case is what rewrites the
         overview on the first visit of each later day of the account's own calendar. The server
         never writes an overview unasked, so a day without a visit writes nothing.
+  /second-brain/insight:
+    delete:
+      tags:
+      - second-brain-controller
+      operationId: turnAiOff
+      responses:
+        '204':
+          description: No Content
+      summary: Turn the AI side of the page off
+      description: |
+        Deletes the account's overview row. That row is what `SecondBrainService.aiInUse` reads,
+        so from the next request on `insight.text` is null, the "Write my overview" button is
+        back, and nothing of the page goes to the model until the person asks for an overview
+        again. A refill writes no follow-up, an answer is kept as written, and a new weekly
+        review is stored without a paragraph.
+
+        What was already written stays: the profile, the notes, the questions with their answers
+        and the stored reviews, paragraphs included. The person deletes those where they always
+        could. The six switches keep their values for the day the AI side is started again.
+
+        Idempotent. An account with no overview answers 204 as well. The route calls no model,
+        so it spends the `write` tier.
+
+        It holds against a refresh already under way. A `POST /second-brain/insight/refresh`
+        that started before this call does not bring the overview back when its model call
+        returns. Its text is dropped and it answers the empty overview.
+
+        The assistant chat is a separate door. The profile still rides in its system prompt for
+        a person who uses the assistant, whatever this route did.
+  /second-brain/reviews/write:
+    post:
+      tags:
+      - second-brain-controller
+      operationId: writeReview
+      responses:
+        '200':
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: '#/components/schemas/SecondBrainWeeklyReviewDTO'
+        '204':
+          description: The last closed week has nothing to say. No review was written and none
+            is stored for it.
+      summary: Write the review of the last closed week
+      description: |
+        Closes the last week. No body, and no week to name: the server works out the last closed
+        week from the account's own today, the Monday to Sunday that ended most recently.
+
+        What the call does depends on what is stored for that week:
+
+        - **Nothing yet.** It counts the week's facts and stores the review. When the AI side is
+          in use for the account, the model then writes one paragraph over the stored facts.
+        - **A review without its paragraph**, created less than seven days ago, with the AI side
+          in use now. It asks the model for the paragraph and fills it in. The facts stay as
+          they were stored.
+        - **Anything else.** It answers the stored review untouched.
+
+        **204 when the week has nothing to say.** A review is written only for a week in which
+        routine items were asked, or a goal was completed, or an open goal's value moved since
+        the previous review. A week with none of those gets no row, and the page keeps showing
+        the last review it has.
+
+        **The numbers are a closing.** They are the week as it stood when the review was
+        written. A check made later for one of those days changes the snapshots and leaves the
+        stored review alone.
+
+        **A failed model call is not an error.** The review is stored and returned with `text`
+        null. `reviewDue` stays true for it while it is less than seven days old and the AI side
+        is in use, so a later visit asks once more for the paragraph. The call has 45 seconds
+        and one attempt. The numbers are committed before the model is asked, and no database
+        transaction is open while the call runs.
+
+        **Two calls at once write one review.** `(user_id, week_start)` is unique in the table
+        and the insert is `ON CONFLICT DO NOTHING`, so when the page and the daily pass reach the
+        same week together, the one that lost reads the winner's row. The service also keeps the
+        accounts whose review is being written in an in-memory set, as it does for follow-ups,
+        and a paragraph is only ever filled into an empty one. A page mounted twice therefore
+        costs one row and one paragraph.
+
+        The page calls this when `GET /second-brain` reports `reviewDue`, once per visit and at
+        most once an hour per app. For an account that does not visit, the daily coach pass
+        writes the same review, by default at 8 in the morning of the account's own clock. The route may reach the model, so it spends the
+        `second-brain` bucket whether or not it does.
+  /second-brain/reviews:
+    get:
+      tags:
+      - second-brain-controller
+      operationId: reviews
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        description: How many reviews to return, from 1 to 52. 12 when left out.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 52
+          default: 12
+      responses:
+        '200':
+          description: OK
+          content:
+            '*/*':
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/SecondBrainWeeklyReviewDTO'
+        '400':
+          description: '`INVALID_REQUEST`: a limit below 1 or above 52.'
+      summary: The stored reviews, newest first
+      description: |
+        The earlier weeks, for the previous and next controls on the review block. Each entry is
+        the review exactly as `GET /second-brain` carries the newest one. An account keeps at
+        most 52, a year of weeks, and writing a 53rd deletes the oldest. A week that had nothing
+        to say has no entry, so the list can skip weeks.
+
+        Read only and model-free: it spends the `read` tier. The clients fetch the twelve
+        newest the first time the person steps back a week, and the page read alone is enough
+        until then.
+  /second-brain/reviews/{id}/seen:
+    post:
+      tags:
+      - second-brain-controller
+      operationId: markReviewSeen
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: No Content
+        '404':
+          description: '`SECOND_BRAIN_REVIEW_NOT_FOUND`: no such review, or it belongs to someone
+            else.'
+      summary: Record that the person saw a review
+      description: |
+        Sets `seenAt` the first time and changes nothing on a later call, so the value says when
+        the person first read that week. The page calls it once when it shows a review whose
+        `seenAt` is null.
+
+        Two things read the value. The daily briefing announces a review only while nobody has
+        seen it, and the weekly review mail is held back once it is set. Stored on the server so
+        that reading the review on the phone quiets the briefing on the web too.
+  /second-brain/reviews/{id}/intention:
+    put:
+      tags:
+      - second-brain-controller
+      operationId: setReviewIntention
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SecondBrainIntentionRequestDTO'
+        required: true
+      responses:
+        '200':
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: '#/components/schemas/SecondBrainWeeklyReviewDTO'
+        '400':
+          description: '`INVALID_REQUEST`: text over 200 characters.'
+        '404':
+          description: '`SECOND_BRAIN_REVIEW_NOT_FOUND`: no such review, or it belongs to someone
+            else.'
+        '409':
+          description: '`SECOND_BRAIN_REVIEW_CLOSED`: the review is of a week before the last
+            closed one, or a later week already has a review, so the week this intention was
+            for is over. Nothing changes.'
+      summary: Say what you want from the week ahead
+      description: |
+        Each review asks for one intention: what the person wants from the week after the one it
+        closes. This stores it on the review, replacing the one before. Blank text clears it.
+        The answer is the whole review.
+
+        The intention comes back three ways. The next review carries it as `previousIntention`,
+        and its paragraph says how it went when the AI side is in use. The assistant's system
+        prompt has one line with it for the rest of the week. And the overview and the follow-up
+        questions read it in their data block.
+
+        Only the review of the last closed week on the account's calendar takes one. Once
+        another week has closed after the review's own, its week ahead has passed and the route
+        answers 409, whether or not the later week got a review. That covers the first request
+        of a Monday, when the newest review on record is still the one from the week before.
 components:
   schemas:
     SecondBrainSource:
@@ -574,11 +834,15 @@ components:
         for an account that never touched them. CALENDAR, NOTEBOOK and IDEAS are off.
 
         - ROUTINES: the routine snapshots of the 14 days ending yesterday, which are the routine
-          and areas blocks and the week's patterns in the prompts. The daily check-in question
-          needs it too.
+          and areas blocks and the week's signals in the prompts, and since step three the
+          snapshots of the eight closed weeks before the current one, which are `weeks`,
+          `patterns`, the routine entries of `drift` and the routine half of a weekly review.
+          The daily check-in question needs it too.
         - GOALS: the open goals that have an end date, the three closest to it, with their pace.
-        - MOOD: the level logged on each of those 14 days, given to the model as two weekly
-          averages. Never the journal text.
+          A goal entry in `drift` and the goals part of a weekly review need it as well.
+        - MOOD: the level logged on each day, given to the model as two weekly averages and
+          shown on a weekly review as that week's average. The `MOOD_LINK` pattern reads the
+          levels of the eight closed weeks. Never the journal text.
         - CALENDAR: open calendar tasks dated up to 21 days ahead, the overdue ones included, at
           most 30, as a title and a distance in days.
         - NOTEBOOK: the titles of the 20 most recently updated study topics with how many of their
@@ -615,21 +879,48 @@ components:
       - CHECK_IN
       - FOLLOW_UP
       - NEW_THING
+      - DRIFT
       description: |
         Why a question was asked. The three PROFILE kinds are the starter questions, each filling
         one fact kind. CHECK_IN is the daily question about how the day is going. FOLLOW_UP is
         written by the model about something specific in the person's data. NEW_THING asks about
         a habit, goal or routine created after the account's first visit, once per thing, with
-        its name in the text; its answer becomes notes on that thing. The clients offer the
-        hand-off to the assistant after a CHECK_IN or a FOLLOW_UP answer only, because a starter
-        answer is the fact itself and a NEW_THING answer is a reason, not a request.
+        its name in the text; its answer becomes notes on that thing.
+
+        DRIFT asks about a habit or a goal the person is moving away from, one question for each
+        `HABIT_SLIPPING` or `GOAL_BEHIND` entry of the drift list. It is tied to that thing the
+        way NEW_THING is, and its answer always leaves a note on it, with or without a model.
+        The wording is fixed, carries the thing's name in quotes cut to 80 characters, and is
+        stored in the account's language when asked:
+
+        - a habit: `You did "Gym" 1 of the last 5 times it came up. Did you stop, or is something
+          else going on?`
+        - a goal: `The goal "Save 5000" has fallen behind its pace. What is holding it back?`
+
+        The goal wording is the same for a goal past its end date. A thing gets a DRIFT question
+        at most once in 21 days, counted from when the last one was created and whatever became
+        of it. A DRIFT question that is still open blocks a new one about the same thing however
+        old it is, and at most two are open at once. A DRIFT question is always stored OPEN and
+        never waits. An open one is deleted with its thing.
+
+        The clients offer the hand-off to the assistant after a CHECK_IN, a FOLLOW_UP or a DRIFT
+        answer. They leave the starter questions out because a starter answer is the fact
+        itself, and NEW_THING because its answer is a reason for starting and asks for nothing.
     SecondBrainQuestionStatus:
       type: string
       enum:
       - OPEN
       - ANSWERED
       - SKIPPED
-      description: Where a question stands. It leaves OPEN once and never returns to it.
+      description: |
+        Where a question stands. It leaves OPEN once and never returns to it.
+
+        The server keeps a fourth status, WAITING, that is never sent. A NEW_THING question
+        created while five questions are open is stored WAITING, and one created with room is
+        OPEN from the start. Only a refill turns waiting questions OPEN, the oldest first as room
+        appears, before it writes anything else. Any number can wait. A waiting question is left
+        out of `questions`, does not count toward the five, still counts as "this thing was
+        asked about", and goes when its thing is deleted.
     SecondBrainVerdict:
       type: string
       enum:
@@ -700,6 +991,44 @@ components:
             overview cannot be refreshed and no follow-up question will be written. True does not
             mean the model is in use for this account. That also takes a first overview, which
             `insight.text` shows.
+        review:
+          $ref: '#/components/schemas/SecondBrainWeeklyReviewDTO'
+          description: The newest stored weekly review, whichever week it closes. Null until the
+            account's first review is written. The week it closes can be older than the last
+            closed week, when that one had nothing to say or has not been written yet.
+        reviewDue:
+          type: boolean
+          description: |
+            Whether the page should call `POST /second-brain/reviews/write`. True in two cases.
+            No review is stored for the last closed week and that week has something to say. Or
+            one is stored without its paragraph, the AI side is in use now and the review was
+            created less than seven days ago. False in every other case, an empty week included.
+        weeks:
+          type: array
+          items:
+            $ref: '#/components/schemas/SecondBrainWeekPointDTO'
+          description: The eight closed weeks ending with the last closed one, oldest first,
+            for the chart above the patterns. A week with nothing asked is in the list with a
+            null `percent`. Empty when ROUTINES is off.
+        patterns:
+          type: array
+          items:
+            $ref: '#/components/schemas/SecondBrainPatternDTO'
+          description: What those eight weeks show that one week cannot, at most six, in the
+            order `SecondBrainPatternKind` gives. Computed on each read. Empty when ROUTINES is
+            off, and for an account without enough history for any rule to match.
+        drift:
+          type: array
+          items:
+            $ref: '#/components/schemas/SecondBrainDriftItemDTO'
+          description: What the person is moving away from right now, at most three. Quiet days
+            first, then habits from the lowest percent up, then goals from the nearest end date.
+            Computed on each read. The daily briefing carries the same list.
+        emailAlerts:
+          type: boolean
+          description: Whether Second Brain may mail the account, the `secondBrainEmail`
+            preference of `GET /notification/preferences`. False until the person turns it on.
+            The page changes it through `PUT /notification/preferences`.
       description: The whole page in one read.
     SecondBrainInsightDTO:
       type: object
@@ -707,10 +1036,11 @@ components:
         text:
           type: string
           description: The overview, one paragraph of at most 900 characters. Null when none was
-            written yet.
+            written yet, and again after `DELETE /second-brain/insight`. A set `text` is how a
+            client knows the AI side is in use for the account.
         verdict:
           $ref: '#/components/schemas/SecondBrainVerdict'
-          description: Null when no overview was written yet.
+          description: Null when there is no overview.
         generatedAt:
           type: string
           format: date-time
@@ -723,7 +1053,8 @@ components:
             "today" means here what it means on the routine: an overview written at 23:50 is stale
             ten minutes later. Once a first overview exists, the page rewrites a stale one on the
             first visit of a day, so the verdict a person reads is never yesterday's. The refresh
-            route always answers false.
+            route answers false whenever it stored an overview. A rewrite dropped because the AI
+            side was turned off while it ran answers true, with no text.
       description: The generated overview and its verdict.
     BriefingGoalAheadDTO:
       type: object
@@ -919,11 +1250,446 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/SecondBrainNoteDTO'
-          description: The notes the answer left on the person's things. A NEW_THING answer
-            always leaves at least one; a check-in or follow-up answer leaves one only when the
-            model in use found something lasting about a specific thing. The clients reload the
+          description: The notes the answer left on the person's things. A NEW_THING or a DRIFT
+            answer always leaves at least one; a check-in or follow-up answer leaves one only when
+            the model in use found something lasting about a specific thing. The clients reload the
             page when this is not empty, since the memory is grouped on the server.
       description: What answering a question did.
+    SecondBrainWeekPointDTO:
+      type: object
+      properties:
+        weekStart:
+          type: string
+          format: date
+          description: The Monday the week starts on, on the account's own calendar.
+        percent:
+          type: integer
+          format: int32
+          description: The share of the routine items asked that week that were checked, with
+            skips out of both sides, the routine block's own rule. Null when nothing was asked or
+            everything asked was skipped.
+      description: One closed week on the eight-week chart.
+    SecondBrainWeeklyReviewDTO:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        weekStart:
+          type: string
+          format: date
+          description: The Monday of the week the review closes.
+        weekEnd:
+          type: string
+          format: date
+          description: Its Sunday.
+        routine:
+          $ref: '#/components/schemas/SecondBrainReviewRoutineDTO'
+          description: The routine half of the week. Null when ROUTINES was off as the review
+            was written, or when nothing was asked that week.
+        goals:
+          $ref: '#/components/schemas/SecondBrainReviewGoalsDTO'
+          description: What happened to the goals. Null when GOALS was off as the review was
+            written.
+        areas:
+          type: array
+          items:
+            $ref: '#/components/schemas/SecondBrainReviewAreaDTO'
+          description: The person's categories this week against the week before, counted as
+            the areas block counts. Only categories with something asked and not skipped this
+            week, worst percent first, at most six. Empty when ROUTINES was off.
+        mood:
+          $ref: '#/components/schemas/SecondBrainReviewMoodDTO'
+          description: The week's mood as levels. Null when MOOD was off, or when no level was
+            logged that week. The journal text is never read.
+        text:
+          type: string
+          description: The model's paragraph over the facts above, three to five sentences and
+            at most 700 characters, cut at a sentence. It opens with what kind of week it was,
+            says how the previous intention went when there was one, and ends with one concrete
+            thing to try next week. It is written from the stored numbers. Null when the AI side
+            was not in use as the review was written, or the model call failed.
+        intention:
+          type: string
+          description: What the person said they want from the week after this one, at most 200
+            characters. Null until they write it, and settable only while this is the review of
+            the account's last closed week.
+        previousIntention:
+          type: string
+          description: The intention kept on the review of the week right before this one, so
+            the page can show "Before this week started you said". Null when that week has no
+            review or its review has no intention. An older review's intention is never carried
+            across a skipped week.
+        seenAt:
+          type: string
+          format: date-time
+          description: When the person first saw this review on the page. Null until then.
+        createdAt:
+          type: string
+          format: date-time
+          description: When the review was written, by a visit or by the daily pass.
+      description: |
+        One closed week, Monday to Sunday on the account's own calendar: what the week was,
+        against the week before. Every figure is counted on the server and stored with the
+        review, so a week reads the same a year later. Each half follows the switch it comes
+        from as it stood when the review was written, and a switch turned off afterwards does
+        not empty a stored review. No user id.
+    SecondBrainReviewRoutineDTO:
+      type: object
+      properties:
+        asked:
+          type: integer
+          format: int32
+          description: Times a routine item came up in the week, skipped ones included. One item
+            in two routines comes up twice on the same day.
+        checked:
+          type: integer
+          format: int32
+        skipped:
+          type: integer
+          format: int32
+        percent:
+          type: integer
+          format: int32
+          description: Checked over asked, rounded, with skips out of both sides. Null when
+            everything asked was skipped.
+        previousPercent:
+          type: integer
+          format: int32
+          description: The same figure for the week before. Null when nothing was asked then.
+        days:
+          type: array
+          items:
+            $ref: '#/components/schemas/SecondBrainReviewDayDTO'
+          description: Exactly seven entries, Monday first. A day with no snapshot has zeros.
+        slipping:
+          type: array
+          items:
+            $ref: '#/components/schemas/SecondBrainRoutineItemDTO'
+          description: Items not done in this week, skipped or left open, on at least two of the
+            times they came up and on at least half of them. The briefing's rule
+            (`DailyBriefingFactsBuilder.isSlipping`), applied to the review's own Monday to
+            Sunday. Most misses first, at most five.
+        steady:
+          type: array
+          items:
+            $ref: '#/components/schemas/SecondBrainRoutineItemDTO'
+          description: Items that came up at least four times in this week and were checked
+            every time, with no skip (`DailyBriefingFactsBuilder.isSteady`). The ones that came
+            up most first, at most five. The server also keeps how many items were steady in
+            all, for the review mail.
+        recovered:
+          type: array
+          items:
+            type: string
+          description: Names of items that were slipping the week before and were done on at
+            least 80% of the times they came up this week. At most three.
+        newlySlipping:
+          type: array
+          items:
+            type: string
+          description: Names of items slipping this week that were not slipping the week before.
+            At most three.
+      description: How the routines went in the reviewed week.
+    SecondBrainReviewDayDTO:
+      type: object
+      properties:
+        date:
+          type: string
+          format: date
+        asked:
+          type: integer
+          format: int32
+        checked:
+          type: integer
+          format: int32
+        skipped:
+          type: integer
+          format: int32
+      description: One day of the reviewed week, the height of one bar.
+    SecondBrainReviewGoalsDTO:
+      type: object
+      properties:
+        completed:
+          type: array
+          items:
+            $ref: '#/components/schemas/SecondBrainReviewGoalCompletedDTO'
+          description: Goals whose completion date falls inside the week. At most five. One
+            known limit, older than the review, is that `GoalService` writes the completion date
+            on the server's clock. A goal completed close to midnight in another timezone can
+            therefore land in the review of the neighbouring week.
+        moved:
+          type: array
+          items:
+            $ref: '#/components/schemas/SecondBrainReviewGoalMovedDTO'
+          description: Open goals whose value differs from the one kept for them by the newest
+            review of an earlier week. Each review keeps every open goal's value on the server
+            for this comparison. Empty on an account's first review, which has nothing to
+            compare with. The biggest step comes first, measured as a share of the target. At
+            most five.
+        behind:
+          type: array
+          items:
+            $ref: '#/components/schemas/SecondBrainReviewGoalBehindDTO'
+          description: Goals whose pace was BEHIND or OVERDUE at the moment the review was
+            written. At most three.
+      description: What happened to the person's goals in the reviewed week.
+    SecondBrainReviewGoalCompletedDTO:
+      type: object
+      properties:
+        name:
+          type: string
+    SecondBrainReviewGoalMovedDTO:
+      type: object
+      properties:
+        name:
+          type: string
+        unit:
+          type: string
+        from:
+          type: number
+          format: double
+          description: The value the previous review kept.
+        to:
+          type: number
+          format: double
+          description: The value as this review was written.
+        target:
+          type: number
+          format: double
+    SecondBrainReviewGoalBehindDTO:
+      type: object
+      properties:
+        name:
+          type: string
+        daysRemaining:
+          type: integer
+          format: int64
+          description: Days to the end date as the review was written. Negative once the date
+            has passed.
+    SecondBrainReviewAreaDTO:
+      type: object
+      properties:
+        categoryId:
+          type: string
+          format: uuid
+        name:
+          type: string
+        iconId:
+          type: string
+        percent:
+          type: integer
+          format: int32
+          description: Checked over asked for this category in the reviewed week, skips left
+            out.
+        previousPercent:
+          type: integer
+          format: int32
+          description: The same for the week before. Null when the category had nothing asked
+            then.
+      description: One category in the reviewed week against the week before. A check counts
+        once for every category of its habit or task, as in the areas block.
+    SecondBrainReviewMoodDTO:
+      type: object
+      properties:
+        average:
+          type: number
+          format: double
+          description: The mean of the levels logged in the week, on the diary's scale of 1 to
+            5, rounded to one decimal.
+        previousAverage:
+          type: number
+          format: double
+          description: The same for the week before. Null when no level was logged then.
+        daysLogged:
+          type: integer
+          format: int32
+          description: On how many of the seven days a level was logged.
+      description: The reviewed week's mood, from levels alone.
+    SecondBrainIntentionRequestDTO:
+      type: object
+      properties:
+        text:
+          type: string
+          maxLength: 200
+          description: What the person wants from the week ahead. Blank or missing text clears
+            the intention.
+    SecondBrainPatternKind:
+      type: string
+      enum:
+      - WEEKDAY_MISS
+      - FALLING
+      - OFTEN_SKIPPED
+      - AREA_FALLING
+      - MOOD_LINK
+      - RISING
+      - AREA_RISING
+      - LONG_STEADY
+      description: |
+        What a pattern says. Every rule reads the eight closed weeks ending with the last closed
+        one, and "earlier half" and "later half" are the first four and the last four of them.
+        A "time" is one occurrence of a routine item in a day's snapshot, and a percent is
+        checked over asked with skips out of both sides.
+
+        - WEEKDAY_MISS: an item dies on one weekday. It came up on that weekday at least 3
+          times, was not done on it at least 3 times and on at least 60% of them, came up on the
+          other weekdays at least 3 times, and its not-done rate on the other days is at most
+          half its rate on that weekday. A skip counts as not done here, so a habit skipped
+          every Monday is missed on Mondays. When two weekdays qualify, the worse one is
+          reported.
+        - FALLING, RISING: an item with at least 4 times that were not skipped in each half,
+          whose percent moved by at least 25 points down or up.
+        - OFTEN_SKIPPED: in the later half an item came up at least 4 times and was skipped on
+          at least 60% of them.
+        - LONG_STEADY: an item done every time it came up, with no skip, for at least 4 closed
+          weeks in a row ending with the last closed one, and at least 8 times in that run. A
+          week in which the item never came up ends the run.
+        - AREA_FALLING, AREA_RISING: a category with at least 8 times that were not skipped in
+          each half, whose percent moved by at least 20 points.
+        - MOOD_LINK: the routine on low-mood days against good days. It needs MOOD and ROUTINES
+          on, at least 3 days with a level of 2 or less and at least 3 with a level of 4 or more,
+          each with something asked and not skipped, and routine percents for the two groups
+          that differ by at least 20 points.
+
+        An item gets one pattern, the first that matches in the order WEEKDAY_MISS, FALLING,
+        OFTEN_SKIPPED, RISING, LONG_STEADY. A category can only be AREA_FALLING or AREA_RISING.
+        The response carries at most six in the order of this enum, and inside one kind the
+        strongest first. What needs attention leads and the good news closes the list.
+    SecondBrainPatternDTO:
+      type: object
+      properties:
+        kind:
+          $ref: '#/components/schemas/SecondBrainPatternKind'
+        subjectType:
+          type: string
+          enum:
+          - HABIT
+          - TASK
+          - CATEGORY
+          description: What the pattern is about. Null for MOOD_LINK, which is about the routine
+            as a whole.
+        subjectId:
+          type: string
+          format: uuid
+          description: The live habit, task or category id, when the snapshot kept it and the
+            thing still exists. Null otherwise, and the pattern is then shown by name alone.
+        name:
+          type: string
+          description: The item's or the category's name. The live name while the thing exists,
+            and the last name the snapshots kept once it is gone. Null for MOOD_LINK.
+        weekday:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 7
+          description: WEEKDAY_MISS only. The ISO day of the week, 1 for Monday to 7 for Sunday.
+            Null on every other kind.
+        asked:
+          type: integer
+          format: int32
+          description: WEEKDAY_MISS, the times the item came up on that weekday. OFTEN_SKIPPED,
+            the times it came up in the later half. Null on every other kind.
+        missed:
+          type: integer
+          format: int32
+          description: WEEKDAY_MISS only. Of `asked`, the times it was not done, skipped or left
+            open. Null on every other kind.
+        skipped:
+          type: integer
+          format: int32
+          description: OFTEN_SKIPPED only. Of `asked`, the times it was skipped. Null on every
+            other kind.
+        fromPercent:
+          type: integer
+          format: int32
+          description: FALLING, RISING and the two AREA kinds, the percent in the earlier half.
+            MOOD_LINK, the routine percent on low-mood days. Null on every other kind.
+        toPercent:
+          type: integer
+          format: int32
+          description: FALLING, RISING and the two AREA kinds, the percent in the later half.
+            MOOD_LINK, the routine percent on good-mood days. Null on every other kind.
+        weeks:
+          type: integer
+          format: int32
+          description: LONG_STEADY only. How many closed weeks in a row, ending with the last
+            closed one, every time was done. Null on every other kind.
+      description: |
+        One thing eight weeks show. A flat record: `kind` says which of the number fields are
+        set, and the rest are null. Never stored. The clients word each kind through one shared
+        function per kind and offer "Talk to the assistant" beside it, which opens the assistant
+        with a ready message about that pattern.
+    SecondBrainDriftKind:
+      type: string
+      enum:
+      - GONE_QUIET
+      - HABIT_SLIPPING
+      - GOAL_BEHIND
+      description: |
+        What the person is moving away from.
+
+        - GONE_QUIET, which needs ROUTINES: at least 3 calendar days in a row ending yesterday,
+          each with at least one time asked that was not skipped and nothing checked. A day with
+          no routine, or with everything skipped, ends the run. The run counts 28 days at most,
+          the whole window drift reads.
+        - HABIT_SLIPPING, which needs ROUTINES: a habit that still exists, slipping over the
+          seven days ending yesterday, that the person was keeping before. Slipping is the
+          briefing's rule, not done on at least two of its times and on at least half of them.
+          Drift applies it to every habit, where the routine block's own list stops at three
+          items.
+          Over the 21 days before those seven the habit came up at least 3 times and was done
+          on at least 60% of them. Something that was never kept is not drift, and tasks are
+          left out.
+        - GOAL_BEHIND, which needs GOALS: one of the goals in `goalsAhead` whose pace is BEHIND
+          with at most 14 days left, or OVERDUE by at most 14 days.
+
+        A HABIT_SLIPPING or GOAL_BEHIND entry is what a DRIFT question is asked about.
+        GONE_QUIET has no thing to ask about, so it gets no question and is never mailed. A
+        drift mail carries an open DRIFT question only while its habit or goal is still on this
+        list on the morning of the mail.
+    SecondBrainDriftItemDTO:
+      type: object
+      properties:
+        kind:
+          $ref: '#/components/schemas/SecondBrainDriftKind'
+        subjectType:
+          type: string
+          enum:
+          - HABIT
+          - GOAL
+          description: Null for GONE_QUIET.
+        subjectId:
+          type: string
+          format: uuid
+          description: The habit's or the goal's id. Always set for HABIT_SLIPPING and
+            GOAL_BEHIND, null for GONE_QUIET.
+        name:
+          type: string
+          description: The habit's or the goal's name. Null for GONE_QUIET.
+        asked:
+          type: integer
+          format: int32
+          description: HABIT_SLIPPING only. Times the habit came up over the seven days ending
+            yesterday. Null on the other kinds.
+        checked:
+          type: integer
+          format: int32
+          description: HABIT_SLIPPING only. Of those, the times it was done. Null on the other
+            kinds.
+        daysRemaining:
+          type: integer
+          format: int64
+          description: GOAL_BEHIND only. Days to the goal's end date, negative once it has
+            passed. Null on the other kinds.
+        days:
+          type: integer
+          format: int32
+          description: GONE_QUIET only. How many days in a row, ending yesterday, routine items
+            were asked and none was checked. Null on the other kinds.
+      description: |
+        One thing the person is drifting from, decided from numbers alone, so it is the same
+        with the AI side on or off. A flat record like a pattern: `kind` says which fields are
+        set. Never stored. The same record travels in `GET /daily-briefing`.
     SecondBrainSubjectType:
       type: string
       enum:

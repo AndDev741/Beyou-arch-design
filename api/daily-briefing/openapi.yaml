@@ -42,6 +42,15 @@ info:
     "today" half at 02:00 before anything about today had happened. An account that never opens
     the dialog creates no row at all.
 
+    **Second Brain speaks here too, without the model.** Since step three of Second Brain the
+    response carries `secondBrain`: whether a weekly review is waiting unread, and what the
+    person is drifting away from. Both are numbers the Second Brain page already computes, read
+    again on each briefing. The narrator's prompt did not change, so the prose never mentions
+    them, and the clients draw them as a section of their own with a link to the page. A
+    morning with nothing but this section is shown without calling the narrator at all, and
+    the briefing row is still created so that "seen" has somewhere to be written. A failed
+    Second Brain read costs the section and nothing else: the briefing answers without it.
+
     **Acting on an open item does NOT happen here.** Each entry in `openItems` carries the
     `snapshotId` and `snapshotCheckId` that `POST /routine/snapshot/check` and
     `POST /routine/snapshot/skip` already take. Those endpoints own the retroactive rules (XP
@@ -92,7 +101,9 @@ paths:
         A briefing with nothing in it (no routine yesterday, nothing scheduled today, no open goal
         and no expiring day) still answers 200, but creates no row and is not worth
         showing. A study cycle with minutes today counts as something scheduled, and minutes
-        studied yesterday as something that happened. Both clients apply the same rule and stay silent. A dialog that greets somebody
+        studied yesterday as something that happened. A `secondBrain` that is not null also makes
+        the day worth showing: an unread weekly review or a drift item is a reason to open the
+        dialog on a morning with nothing else in it. Both clients apply the same rule and stay silent. A dialog that greets somebody
         every morning with "nothing happened" is how you teach them to close it unread.
   /daily-briefing/narrative:
     get:
@@ -463,3 +474,85 @@ components:
             When the user last acknowledged this day's dialog, or absent if never. Both clients
             read this rather than their own storage, so closing the dialog on one device closes
             it on the other.
+        secondBrain:
+          $ref: '#/components/schemas/BriefingSecondBrainDTO'
+          description: |
+            What the Second Brain page has to say this morning. The key is always sent. Its
+            value is null when the account does not use Second Brain, which means the page
+            never asked it a question, and null when there is nothing to show: no unread review
+            and no drift. App builds installed before the field existed ignore it.
+    BriefingSecondBrainDTO:
+      type: object
+      description: |
+        Second Brain's part of the morning, for a person who is away from that page. Computed
+        from numbers on every read, with no model call and nothing stored. The clients show one
+        compact section under both halves of the dialog, headed "From your Second Brain". An
+        unread review reads "Your week is closed. The review is ready to read." and each drift
+        item is worded by the same shared function the page uses. The link "Open Second Brain"
+        closes the dialog first, so the briefing is recorded as seen.
+      properties:
+        reviewWeekStart:
+          type: string
+          format: date
+          description: |
+            The Monday of the newest stored weekly review, when nobody has seen it on the page
+            and its week ended at most 7 days ago. Null otherwise. The briefing only reads here:
+            it never writes a review, and `seenAt` on the review is set by the page.
+        drift:
+          type: array
+          description: |
+            The drift list of `GET /second-brain`, the same records in the same order, at most
+            three. Empty when nothing is drifting.
+          items:
+            $ref: '#/components/schemas/SecondBrainDriftItemDTO'
+    SecondBrainDriftItemDTO:
+      type: object
+      description: |
+        One thing the person is moving away from, the record the Second Brain API documents
+        under the same name. Reused here on purpose, like the goals: the morning dialog and the
+        page must name the same drift. `kind` says which fields are set.
+      properties:
+        kind:
+          type: string
+          enum:
+          - GONE_QUIET
+          - HABIT_SLIPPING
+          - GOAL_BEHIND
+          description: |
+            `GONE_QUIET`: at least 3 calendar days in a row ending yesterday with routine items
+            asked and none checked. `HABIT_SLIPPING`: a habit the person was keeping that was
+            not done on at least two of the times it came up over the seven days ending
+            yesterday, and on at least half of them. `GOAL_BEHIND`: a goal behind its pace with
+            at most 14 days left, or overdue by at most 14. The Second Brain API has the full
+            rules.
+        subjectType:
+          type: string
+          enum:
+          - HABIT
+          - GOAL
+          description: Null for `GONE_QUIET`.
+        subjectId:
+          type: string
+          format: uuid
+          description: The habit's or the goal's id. Null for `GONE_QUIET`.
+        name:
+          type: string
+          description: The habit's or the goal's name. Null for `GONE_QUIET`.
+        asked:
+          type: integer
+          format: int32
+          description: '`HABIT_SLIPPING` only: times the habit came up over the seven days ending
+            yesterday.'
+        checked:
+          type: integer
+          format: int32
+          description: '`HABIT_SLIPPING` only: of those, the times it was done.'
+        daysRemaining:
+          type: integer
+          format: int64
+          description: '`GOAL_BEHIND` only: days to the end date, negative once it has passed.'
+        days:
+          type: integer
+          format: int32
+          description: '`GONE_QUIET` only: how many days in a row nothing was checked, 28 at
+            most.'

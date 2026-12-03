@@ -395,9 +395,9 @@ O scheduler de snapshots roda por timezone, usando a coluna de timezone de cada 
 
 ## Segundo Cérebro
 
-**Papel no produto**: a página que diz à pessoa se ela está no rumo do que disse que quer, ou à deriva. Ela guarda quatro coisas: as chaves do que pode ler, um perfil curto, as perguntas que fez com as respostas, e a última visão geral que escreveu. As regras e a classe dona de cada uma estão no [tópico do Segundo Cérebro](/architecture/second-brain).
+**Papel no produto**: a página que diz à pessoa se ela está no rumo do que disse que quer, ou à deriva. Ela guarda seis coisas: as chaves do que pode ler, um perfil curto, as perguntas que fez com as respostas, a última visão geral que escreveu, anotações com data sobre os hábitos, as metas, as rotinas e as categorias da pessoa, e uma revisão para cada semana fechada. As regras e a classe dona de cada uma estão no [tópico do Segundo Cérebro](/architecture/second-brain).
 
-Quatro tabelas chegaram juntas na V45.
+Quatro tabelas chegaram juntas na V45. As anotações vieram na V47 e as revisões da semana na V49.
 
 **SecondBrainSourceSetting** (tabela second_brain_sources): uma linha por conta e fonte em que a pessoa mexeu.
 
@@ -420,13 +420,13 @@ Quatro tabelas chegaram juntas na V45.
 
 | Campo | Tipo | Notas |
 |-------|------|-------|
-| kind | SecondBrainQuestionKind (varchar 24) | PROFILE_OBJECTIVES, PROFILE_LIKES, PROFILE_ABOUT, CHECK_IN, FOLLOW_UP ou NEW_THING. O enum carrega o texto fixo dos quatro primeiros em inglês e em português, e os três textos de NEW_THING (hábito, meta, rotina) com o nome da coisa preenchido |
+| kind | SecondBrainQuestionKind (varchar 24) | PROFILE_OBJECTIVES, PROFILE_LIKES, PROFILE_ABOUT, CHECK_IN, FOLLOW_UP, NEW_THING ou, desde a V49, DRIFT. O enum carrega o texto fixo dos quatro primeiros em inglês e em português, os três textos de NEW_THING (hábito, meta, rotina) com o nome da coisa preenchido, e os dois de DRIFT, o do hábito com o nome e quantas das últimas vezes ele foi feito e o da meta com o nome |
 | text | String (300) | Guardado no idioma em que a conta lia o Beyou quando a pergunta foi feita |
-| status | SecondBrainQuestionStatus (varchar 12) | OPEN, ANSWERED ou SKIPPED, padrão OPEN |
+| status | SecondBrainQuestionStatus (varchar 12) | OPEN, ANSWERED ou SKIPPED, padrão OPEN. Desde a V49 também WAITING, para uma pergunta NEW_THING criada com cinco já abertas. Ele fica guardado e nunca é enviado a um cliente, e um refill passa a pergunta para OPEN quando há espaço |
 | answer | String (2000), anulável | O que a pessoa respondeu. Null enquanto OPEN e numa pergunta SKIPPED |
 | createdAt | Instant | |
 | answeredAt | Instant, anulável | Definido ao responder. Uma pergunta pulada fica com null |
-| subjectType / subjectId | SecondBrainSubjectType (varchar 16) / UUID, anulável | O hábito, a meta ou a rotina de que trata uma pergunta NEW_THING, nulo em todos os outros tipos. Entrou na V47, para uma coisa ser perguntada uma vez só e a pergunta aberta sumir quando ela é apagada |
+| subjectType / subjectId | SecondBrainSubjectType (varchar 16) / UUID, anulável | O hábito, a meta ou a rotina de que trata uma pergunta NEW_THING, ou o hábito ou a meta de uma pergunta DRIFT. Nulo em todos os outros tipos. Entrou na V47, para uma coisa ser perguntada uma vez só e a pergunta aberta sumir quando ela é apagada |
 
 **SecondBrainInsight** (tabela second_brain_insights): a visão geral gerada, uma linha por conta, com o id da conta como chave e substituída a cada reescrita.
 
@@ -448,14 +448,28 @@ Quatro tabelas chegaram juntas na V45.
 | origin | SecondBrainNoteOrigin (varchar 16) | USER, ANSWER ou ASSISTANT. Nunca é atualizada, como a de um fato |
 | createdAt / updatedAt | Instant | createdAt põe a anotação na linha do tempo da coisa |
 
+**SecondBrainWeeklyReview** (tabela second_brain_weekly_reviews, V49): uma linha por conta e semana fechada, com `UNIQUE (user_id, week_start)`.
+
+| Campo | Tipo | Notas |
+|-------|------|-------|
+| weekStart | LocalDate | A segunda-feira da semana que a revisão fecha, no calendário da própria conta |
+| facts | JSON numa coluna de texto | A semana como estava quando a revisão foi escrita: as contagens de rotina com os sete dias, as metas concluídas, alteradas e atrasadas, as áreas e a média de humor. Outros dois valores são lidos só pelo servidor: quantos itens se mantiveram ao todo, que o e-mail cita, e um mapa do id da meta para o valor, com que a revisão seguinte compara para dizer quais metas mudaram |
+| text | String (700), anulável | O parágrafo do modelo sobre esses fatos. Nulo quando o lado de IA não estava em uso ou a chamada falhou |
+| intention | String (200), anulável | O que a pessoa disse que quer da semana seguinte a esta |
+| seenAt | Instant, anulável | Quando a pessoa viu a revisão pela primeira vez na página. O diálogo da manhã e o e-mail semanal leem este campo |
+| createdAt | Instant | |
+
 - **Chave ausente é o padrão.** Rotinas, metas e humor ligados, e calendário, caderno e ideias desligados. O padrão mora no enum `SecondBrainSource` e `SecondBrainStore.effectiveSources` é o único leitor, então nada foi preenchido para as contas antigas e uma fonte adicionada depois também não precisa de linhas. A linha é lida pelo JPA e gravada só por um `INSERT ... ON CONFLICT` nativo, porque dois toques numa chave ainda sem linha fariam os dois inserir.
-- **`userId` é um id solto nas cinco**, não uma relação mapeada. Nada aqui precisa da conta em si, e a chave estrangeira e o cascade moram na migração.
-- **No máximo 20 fatos e 5 perguntas abertas por conta.** As escritas que decidem a partir de tudo o que a conta tem (um fato novo, um refill das perguntas, os fatos aprendidos de uma resposta) pegam antes um advisory lock de transação com chave na conta (`pg_advisory_xact_lock(hashtext('second-brain:' + userId))`). Uma conta nova não tem linha para travar, e sem a trava uma página que monta duas vezes faria cada pergunta inicial duas vezes.
+- **`userId` é um id solto nas seis**, não uma relação mapeada. Nada aqui precisa da conta em si, e a chave estrangeira e o cascade moram na migração.
+- **No máximo 20 fatos e 5 perguntas abertas por conta.** As escritas que decidem a partir de tudo o que a conta tem (um fato novo, um refill das perguntas, os fatos aprendidos de uma resposta) pegam antes um advisory lock de transação com chave na conta (`pg_advisory_xact_lock(hashtext('second-brain:' + userId))`). Uma conta nova não tem linha para travar, e sem a trava uma página que monta duas vezes faria cada pergunta inicial duas vezes. Uma pergunta WAITING não conta para as cinco.
+- **A pergunta DRIFT é racionada.** Duas podem ficar abertas ao mesmo tempo. Nenhuma coisa é perguntada duas vezes em 21 dias, e uma coisa cuja pergunta DRIFT continua aberta não ganha outra, por mais antiga que a primeira seja.
 - **As perguntas fechadas ficam guardadas.** A regra das perguntas iniciais ("nunca fazer esta pergunta duas vezes") e o prompt de acompanhamento ("não se repita") leem essas perguntas. Uma pergunta fecha uma vez, porque responder e pular a leem sob uma trava de linha.
-- **A linha da visão geral também é o aceite.** `SecondBrainStore.hasInsight` é como o serviço sabe que a pessoa pediu uma primeira visão geral, e até essa linha existir nenhum modelo é chamado para as perguntas nem para as respostas.
-- Toda busca de um fato ou de uma pergunta é por id e dono juntos (`findByIdAndUserId`, `lockByIdAndUserId`), então a linha de outra pessoa se comporta igual a uma que não existe: 404 `SECOND_BRAIN_FACT_NOT_FOUND` ou `SECOND_BRAIN_QUESTION_NOT_FOUND`. É o terceiro domínio a responder assim, depois do calendário e do quadro de Ideias.
+- **A linha da visão geral também é o aceite.** `SecondBrainStore.hasInsight` é como o serviço sabe que a pessoa pediu uma primeira visão geral, e até essa linha existir nenhum modelo é chamado para as perguntas, para as respostas nem para o parágrafo de uma revisão da semana. `DELETE /second-brain/insight` apaga a linha, o que desliga o lado de IA de novo e deixa todas as outras tabelas como estão. Uma reescrita da visão geral que já estava em andamento quando a pessoa desligou não traz a linha de volta.
+- Toda busca de um fato ou de uma pergunta é por id e dono juntos (`findByIdAndUserId`, `lockByIdAndUserId`), então a linha de outra pessoa se comporta igual a uma que não existe: 404 `SECOND_BRAIN_FACT_NOT_FOUND` ou `SECOND_BRAIN_QUESTION_NOT_FOUND`. As anotações e as revisões da semana são buscadas do mesmo jeito e respondem `SECOND_BRAIN_NOTE_NOT_FOUND` e `SECOND_BRAIN_REVIEW_NOT_FOUND`. É o terceiro domínio a responder assim, depois do calendário e do quadro de Ideias.
 - Dois índices: `(user_id)` nos fatos, usado por toda leitura e pela contagem por trás do limite, e `(user_id, status)` nas perguntas, para a lista aberta da página e a contagem do refill.
-- O perfil é a única parte lida fora da página: o prompt de sistema do assistente o leva a cada turno (veja [Chats do agente de IA](#chats-do-agente-de-ia)).
+- **Uma revisão é um fechamento.** Os números são guardados uma vez, e um check feito depois para um dos dias dela não os reescreve. Uma conta guarda 52, e a mais antiga é apagada quando a 53ª é escrita. Uma semana sem nada pedido e sem meta concluída ou alterada não ganha linha.
+- **Padrões e desvio não têm tabela.** Os dois são calculados a partir dos snapshots de rotina, das metas e dos níveis de humor a cada leitura da página.
+- Três partes são lidas fora da página. O prompt de sistema do assistente leva o perfil a cada turno, e a intenção da última revisão da semana quando há uma (veja [Chats do agente de IA](#chats-do-agente-de-ia)). O resumo do dia lê se a revisão mais nova ainda não foi vista, ao lado da lista de desvio.
 - O diário não tem coluna aqui e nunca é copiado para cá. Os níveis de humor são lidos na hora do pedido por uma consulta que não seleciona a anotação.
 - `ON DELETE CASCADE` a partir de `users` nas cinco, como `quick_notes`. Nada disso significa alguma coisa depois da conta que descreve.
 - Deliberadamente sem cache, como as notas rápidas e o humor. Toda leitura é uma consulta indexada sobre algumas dezenas de linhas curtas, e uma chave virada no celular precisa aparecer na web na leitura seguinte.
@@ -604,7 +618,7 @@ documento de segurança para a regra de resolução que essas linhas alimentam.
 - **Chat** (tabela chats): pertence a um User, tem título e userContextInChat, uma memória de 1000 caracteres do escopo do chat que o modelo reescreve conforme a conversa evolui. A entidade do usuário ainda carrega a nota de 2000 caracteres da conta (userContext) que o modelo escrevia; agora ela é somente leitura, veja a tabela de User.
 - **AgentMessage** (tabela agent_message): deliberadamente sem relacionamento JPA com o Chat, só uma coluna chatId com o cascade por conta de uma FK do banco. Cada mensagem guarda o papel, um array JSON de segmentos de conteúdo e um sequenceId, único por chat, que torna a ordenação explícita em vez de dependente de timestamp.
 - O Spring AI gerencia sua própria tabela spring_ai_chat_memory para a janela de curto prazo do modelo; ela não tem entidade JPA.
-- O prompt de sistema de cada turno também leva o perfil do Segundo Cérebro da pessoa e os nomes das coisas sobre as quais ela tem anotações. Isso não é estado do agente: mora em second_brain_facts e second_brain_notes (acima). O modelo acrescenta por `rememberAboutUser` e `rememberAboutItem`, mas não consegue editar nem apagar, e limpar todas as conversas deixa tudo no lugar.
+- O prompt de sistema de cada turno também leva o perfil do Segundo Cérebro da pessoa, os nomes das coisas sobre as quais ela tem anotações, e a intenção da última revisão da semana quando ela tem uma. Isso não é estado do agente: mora em second_brain_facts, second_brain_notes e second_brain_weekly_reviews (acima). O modelo acrescenta por `rememberAboutUser` e `rememberAboutItem`, mas não consegue editar nem apagar, e limpar todas as conversas deixa tudo no lugar.
 
 ## Entidades de auth e conta
 
@@ -615,12 +629,12 @@ Cinco pequenas entidades pendem da conta. Três guardam hashes para os fluxos de
 | RefreshToken | refresh_tokens | Hash do refresh token de 15 dias, expiração, revokedAt |
 | PasswordResetToken | password_reset_tokens | Hash do token de reset, expiração, usedAt |
 | AccountDeletionCode | account_deletion_codes | Hash BCrypt de um código de seis dígitos, expiração, usedAt e um contador de tentativas que mata o código depois de alguns erros |
-| NotificationPreferences | notification_preferences | Se a conta pode receber e-mail de engajamento, o token que um link de cancelamento carrega e, desde a V40, como os lembretes do calendário chegam à conta (colunas abaixo). OneToOne em vez de ManyToOne, chaveada pelo próprio id do usuário via `@MapsId` para que a chave e a associação não possam divergir |
-| NotificationSend | notification_sends | Uma linha por e-mail de engajamento efetivamente enviado: o tipo e a data local de QUEM RECEBE, não a do servidor. Uma constraint UNIQUE em (usuário, tipo, dia) é o que impede a passada horária de enviar a mesma coisa duas vezes; as mesmas linhas respondem ao intervalo por conta e ao teto diário global |
+| NotificationPreferences | notification_preferences | Se a conta pode receber e-mail de engajamento, o token que um link de cancelamento carrega, desde a V40 como os lembretes do calendário chegam à conta e, desde a V49, se o Segundo Cérebro pode escrever para ela (colunas abaixo). OneToOne em vez de ManyToOne, chaveada pelo próprio id do usuário via `@MapsId` para que a chave e a associação não possam divergir |
+| NotificationSend | notification_sends | Uma linha por e-mail de engajamento efetivamente enviado e, desde a V49, por e-mail do Segundo Cérebro (`SECOND_BRAIN_WEEKLY_REVIEW`, `SECOND_BRAIN_DRIFT`): o tipo e a data local de QUEM RECEBE, não a do servidor. O tipo é um varchar com uma CHECK que lista os nomes de `NudgeKind`, então um tipo novo precisa de uma migração junto. Uma constraint UNIQUE em (usuário, tipo, dia) é o que impede a passada horária de enviar a mesma coisa duas vezes; as mesmas linhas respondem ao intervalo por conta e ao teto diário global |
 
 A verificação de e-mail é a exceção: vive como colunas na tabela users em vez de entidade própria. Isso também quer dizer que o token fica ali em texto plano, ao contrário dos tokens de reset e de exclusão ao lado, que são guardados como hash BCrypt.
 
-O token de cancelamento também é guardado cru, e esse é uma decisão, não uma herança. Os três acima são segredos de uso único, então o hash é de graça. Um token de cancelamento é estável — todo e-mail de engajamento pelo resto da vida da conta aponta para ele — e um hash não pode ser desfeito para montar esse link, então hashear forçaria um token novo por envio e mataria o link de toda mensagem já entregue. A ausência de linha significa que a conta nunca recebeu e-mail e nunca abriu a configuração; quem lê tem que tratar isso como opt-in.
+O token de cancelamento também é guardado cru, e esse é uma decisão, não uma herança. Os três acima são segredos de uso único, então o hash é de graça. Um token de cancelamento é estável: todo e-mail de engajamento pelo resto da vida da conta aponta para ele, e um hash não pode ser desfeito para montar esse link, então hashear forçaria um token novo por envio e mataria o link de toda mensagem já entregue. A ausência de linha significa que a conta nunca recebeu e-mail e nunca abriu a configuração; quem lê tem que tratar isso como opt-in para os nudges e os lembretes, e como opt-out para os e-mails do Segundo Cérebro.
 
 Diferente das três tabelas de token, esta não tem expiração nem marca de uso único: uma preferência não é gasta ao ser usada.
 
@@ -629,14 +643,15 @@ Diferente das três tabelas de token, esta não tem expiração nem marca de uso
 | Coluna | Tipo | Padrão | Notas |
 |--------|------|--------|-------|
 | user_id | UUID | | Chave primária e chave estrangeira para `users` |
-| engagement_email | boolean | true | Os nudges de engajamento. A única chave que o link de cancelamento vira |
+| engagement_email | boolean | true | Os nudges de engajamento. O link de cancelamento desliga esta chave |
+| second_brain_email | boolean | false | Os e-mails do Segundo Cérebro: a revisão da semana e a pergunta de desvio. A única chave daqui que começa desligada, porque um e-mail que cita os hábitos de alguém depende de a pessoa pedir. O link de cancelamento desliga esta também |
 | reminder_email | boolean | true | O e-mail de reserva do calendário para um lembrete que ninguém respondeu. Independente de `engagement_email`: desligar nudges que ninguém pediu não pode silenciar um lembrete que alguém criou |
 | reminder_web | boolean | true | Notificações do navegador para lembretes do calendário. Guardada para a escolha acompanhar a conta; cada navegador ainda concede a própria permissão, e só o cliente lê esta coluna |
 | reminder_default_time | time | 09:00 | Quando uma tarefa do calendário sem horário próprio lembra, antes de a antecedência ser descontada |
 | unsubscribe_token | String (64) | | Guardado cru, pelo motivo acima |
 | created_at / updated_at | Instant | | |
 
-As três colunas de lembrete chegaram na V40 com padrões constantes, e uma linha ausente é lida com esses mesmos padrões, então o `NotificationPreferencesService` e a migração precisam concordar. O calendário lê as configurações sem criar a linha, dentro de transações só de leitura em que o `getOrCreate` não conseguiria inserir.
+As três colunas de lembrete chegaram na V40 com padrões constantes, e uma linha ausente é lida com esses mesmos padrões, então o `NotificationPreferencesService` e a migração precisam concordar. `second_brain_email` chegou na V49 do mesmo jeito, com falso como padrão. O calendário lê as configurações sem criar a linha, dentro de transações só de leitura em que o `getOrCreate` não conseguiria inserir.
 
 ## Sistema de progressão de XP
 
@@ -687,6 +702,7 @@ sequenceDiagram
 - `narrative_status` é `PENDING | READY | UNAVAILABLE`, um varchar com CHECK, seguindo a V19 e a V27. Nenhum dos três quer dizer que algo correu mal. A metade dos factos responde sempre, portanto um texto nulo é um estado vulgar, e os clientes mostram a própria cópia traduzida.
 - Gerado **a pedido**, na primeira abertura do painel, e de propósito NÃO na passagem noturna de fecho do dia. Essa passagem percorre todas as contas que existem; uma chamada ao modelo lá dentro gastaria a quota de quem abre a app com quem não abre, e escreveria a metade de "hoje" às 02:00, antes de ter acontecido seja o que for hoje. Uma conta que nunca abre o diálogo não cria linha nenhuma.
 - `briefing_date` é o dia da própria conta, resolvido pelo `UserDateResolver` como qualquer outra data neste esquema.
+- **A parte do Segundo Cérebro também não fica guardada aqui.** O campo `secondBrain` da resposta (uma revisão da semana ainda não vista e a lista de desvio) é lido das tabelas do próprio Segundo Cérebro e dos snapshots a cada resumo, e o prompt do narrador não o leva.
 - **Nenhum caminho de escrita novo para os próprios itens.** Cada item aberto carrega o `snapshotId` e o `snapshotCheckId` que o `POST /routine/snapshot/check` e o `/skip` já aceitam. As regras retroativas (decaimento de XP, o resultado carimbado no dia do próprio snapshot, a verificação de dono) ficam no único serviço que já as aplica.
 
 ## Regras de cascade e exclusão
@@ -709,8 +725,8 @@ Entender os cascades importa acima de tudo na exclusão de conta, que depende de
 | User (nível de banco) | StudyCycle, StudySession | ON DELETE CASCADE | As outras cinco tabelas do ciclo de estudos vêm em cascade por `study_cycles`, então a exclusão da conta leva as sete |
 | StudyCycle (nível de banco) | Os dias, tópicos, blocos, lap blocks e voltas fechadas; StudySession.cycle_id | ON DELETE CASCADE, e SET NULL na sessão | Apagar um ciclo leva tudo que está embaixo dele. Uma sessão lançada fica como histórico do tópico |
 | User (nível de banco) | Linhas de FocusCycle, FocusMicroTask, FederatedIdentity, MoodEntry, CalendarTask, QuickNote, NotificationPreferences, NotificationSend | ON DELETE CASCADE | Por conta da FK do banco |
-| User (nível de banco) | Linhas de SecondBrainSourceSetting, SecondBrainFact, SecondBrainQuestion, SecondBrainInsight, SecondBrainNote | ON DELETE CASCADE | Por conta da FK do banco. As chaves, o perfil, as perguntas com as respostas, a visão geral e as anotações vão embora com a conta |
-| Habit, Goal, DiaryRoutine, Category (nível de serviço) | Linhas de SecondBrainNote sobre eles | Movidas, nunca apagadas | `SecondBrainHooks` na própria transação da exclusão. Não há FK, porque o assunto de uma anotação pode estar em quatro tabelas. Um hábito ou uma meta passa as anotações para a primeira categoria por nome; uma rotina, uma categoria, ou um hábito ou meta sem categoria as deixa LOOSE. Uma pergunta NEW_THING aberta sobre a coisa é apagada |
+| User (nível de banco) | Linhas de SecondBrainSourceSetting, SecondBrainFact, SecondBrainQuestion, SecondBrainInsight, SecondBrainNote, SecondBrainWeeklyReview | ON DELETE CASCADE | Por conta da FK do banco. As chaves, o perfil, as perguntas com as respostas, a visão geral, as anotações e as revisões da semana vão embora com a conta |
+| Habit, Goal, DiaryRoutine, Category (nível de serviço) | Linhas de SecondBrainNote sobre eles | Movidas, nunca apagadas | `SecondBrainHooks` na própria transação da exclusão. Não há FK, porque o assunto de uma anotação pode estar em quatro tabelas. Um hábito ou uma meta passa as anotações para a primeira categoria por nome; uma rotina, uma categoria, ou um hábito ou meta sem categoria as deixa LOOSE. Uma pergunta NEW_THING sobre a coisa, aberta ou em espera, é apagada, e uma pergunta DRIFT aberta também |
 | Task (nível de banco) | QuickNote.converted_task_id | ON DELETE SET NULL | A nota arquivada fica e deixa de apontar para a tarefa. Apagar uma tarefa nunca é barrado pelo post-it de onde ela veio |
 | ItemGroup (nível de banco) | Linhas de item_group_days | ON DELETE CASCADE | Os dias não significam nada sem o item. O runbook de exclusão de conta apaga grupos de item em SQL direto, e uma FK comum bloquearia isso |
 | ItemGroup (nível de banco) | Linhas de FocusMicroTask, e FocusCycle.item_group_id | ON DELETE CASCADE, e SET NULL no ciclo | Uma microtarefa não tem sentido sem o item dela. Um ciclo terminado continua registrado com os minutos |
@@ -778,6 +794,7 @@ flowchart LR
     second_brain_questions
     second_brain_insights
     second_brain_notes
+    second_brain_weekly_reviews
   end
 
   subgraph notebook["Caderno de estudos"]
