@@ -1,0 +1,773 @@
+openapi: 3.1.0
+info:
+  title: Connections
+  version: v0
+  description: |
+    Outside apps for the assistant. A person connects one Google account on the Assistant page
+    and chooses how far the assistant may go in Google Calendar and in Gmail. Three controllers
+    share this page because they are one feature: `/connections` keeps the account and its two
+    levels, `/agent/approvals` keeps the queue of what the assistant wants to do outside Beyou,
+    and `/agent/home` with `/agent/proactive` keeps the assistant's own daily check. Every route
+    needs a session and answers for the caller's account only.
+
+    **Google is the only provider, with one account per person.** Notion and Spotify are outside
+    this feature. The server reaches Google with plain REST calls behind one interface,
+    `GoogleApi`. Google asks for its own MCP servers from February 2027, and they will arrive as
+    a second implementation of that interface. Beyou's Google app is unverified, so Google lets
+    at most 100 accounts connect until it has reviewed the app.
+
+    **Each app has a level, and a level includes the one before it.** `OFF` keeps the assistant
+    out of the app. `READ` lets it read the events of the primary calendar, or search mail and
+    open a message. `ACT` adds proposals: a new calendar event or an email that waits for the
+    person's answer. The scopes asked of Google follow the level. Google Calendar takes
+    `calendar.events.readonly` at `READ` and `calendar.events` at `ACT`. Gmail takes
+    `gmail.readonly` at `READ` and adds `gmail.send` at `ACT`. `openid` and `email` go with
+    every request so the server learns which Google address was connected.
+
+    **Connecting is two calls with a trip to Google between them.**
+    `POST /connections/google/start` stores a ticket and answers the address of Google's consent
+    screen. Google sends the person back to the web app's own address, the one Google sign-in
+    already uses, carrying `code` and `state`. The client passes both to
+    `POST /connections/google/complete`. This server has no public callback, because the page
+    that receives Google's answer is signed in and a phone gets the answer through a deep link
+    into a signed-in app. A `state` that starts with `gconn.w.` left from the web and one that
+    starts with `gconn.m.` left from the phone. The landing page uses that prefix to tell a
+    connection from a sign-in, whose state is a bare UUID, and to know where the trip ends.
+
+    **The ticket ties Google's answer to the account that asked.** The `state` is 32 random
+    bytes. The server keeps its SHA-256 hash beside the account, the two levels asked for and an
+    expiry 15 minutes ahead. `complete` goes on only when the hash is found, the ticket belongs
+    to the signed-in account, it has time left and this request is the one that deleted it. Any
+    other case answers 400 `CONNECTION_TICKET_INVALID`. An account holds one ticket at a time,
+    so a second `start` throws the first away.
+
+    **What Google granted is the ceiling.** Google's screen lets a person untick an app. The
+    level stored for each app is the one asked for, lowered to what the returned scopes cover,
+    and `granted` in every answer lists the levels those scopes cover. A level inside `granted`
+    is set with `PUT /connections/google/sources/{source}` and needs nothing from Google. A
+    level outside it answers 409 `CONNECTION_CONSENT_NEEDED`, and the client calls `start` again
+    with the levels wanted for both apps.
+
+    **No table holds mail or events.** The `connected_accounts` row carries the Google address,
+    the refresh token encrypted with AES-256-GCM, the scopes Google granted and the two levels.
+    What the assistant reads at Google goes into the model call that asked for it. About mail
+    the server keeps one moment, the point up to which the own check has looked. The access
+    token lives in the memory of the instance that fetched it and is replaced a minute before
+    it ends.
+
+    **Google can take the access back.** A call that Google refuses is tried once more with a
+    fresh access token. After a second refusal the account is marked `needsReconnect`, the
+    assistant treats both apps as `OFF`, and raising a level answers 409
+    `CONNECTION_CONSENT_NEEDED` until the person connects again. Connecting again clears the
+    mark and reuses the same row.
+
+    **The assistant proposes and the person decides.** At `ACT` the assistant has two tools
+    that write a proposal into `agent_approvals` and return at once, so the conversation carries
+    on. The proposal shows as a card with Approve and Reject.
+    `POST /agent/approvals/{id}/approve` is the only route in the server that creates a Google
+    Calendar event or sends mail in somebody's name, and no tool can call it. A third kind of
+    proposal, a task on Beyou's own calendar, comes from the own check alone, since in a
+    conversation the assistant creates such a task directly.
+
+    **Approve can answer 200 with the card still waiting.** Approve claims the row, runs the
+    action and closes the row. A card whose action went through reads `DONE`, with a `link` to
+    the result when there is one. `FAILED` means the action was tried and refused, and
+    `errorKey` says why. Three refusals happen before anything is attempted at Google: no
+    account is connected (`CONNECTION_NOT_CONNECTED`), the level or the scope does not allow the
+    action (`CONNECTION_CONSENT_NEEDED`), or the Google API is switched off in Beyou's Google
+    Cloud project (`GOOGLE_API_DISABLED`). For those the claim is released, the card stays
+    `PENDING` with that key in `errorKey`, and the status is 200. A client therefore reads
+    `status` and `errorKey` from the body of every 200 and offers Approve again once the
+    connection is fixed.
+
+    **Every proposal has a moment after which it is no use.** An event expires when it starts,
+    and a whole-day event at the start of the following day. An email expires after seven days.
+    A task expires at the end of its day. All of it runs on the account's own clock, and any
+    read of the queue turns the late ones into `EXPIRED`. Twenty proposals can wait at once. A
+    proposal identical to one already waiting returns the waiting card and adds no row.
+
+    **The own check is off until the person turns it on.** `PUT /agent/proactive` switches it
+    for an account that has at least one app at `READ`. Once a day, at local hour 7, the server
+    reads the mail that arrived since the last check and three days of calendar, and asks the
+    model whether any of it deserves a note. A note lands in a conversation called "Assistant
+    updates", and its proposals join the same queue with `origin` `PASS`. Most days end with no
+    note. `POST /agent/proactive/run` does one check now. Beyou sends no push notification for
+    any of this: the clients learn about a note from `GET /agent/home`.
+
+    **Statuses.** `APPROVAL_NOT_FOUND` answers 404, for an id nobody used and for another
+    account's proposal alike. `CONNECTION_CONSENT_NEEDED`, `APPROVAL_CLOSED`, `APPROVAL_EXPIRED`
+    and `APPROVAL_LIMIT_REACHED` answer 409. The other keys of this feature answer 400:
+    `CONNECTION_UNAVAILABLE`, `CONNECTION_TICKET_INVALID`, `CONNECTION_OAUTH_FAILED`,
+    `CONNECTION_NOT_CONNECTED`, `GOOGLE_API_DISABLED`, `GOOGLE_REQUEST_FAILED` and
+    `GOOGLE_ITEM_NOT_FOUND`. A body that fails validation answers 400 `INVALID_REQUEST` with a
+    per-field map. A value outside an enum, in a body or in `{source}`, answers 400 as well.
+
+    **Rate limits.** `POST /agent/proactive/run` has a bucket of its own, `agent-pass`, with 30
+    calls per user per hour, because each call can end in a model call. Every other route here
+    falls under the general `read` tier for a GET and the `write` tier for the rest.
+
+    **A server without a Google client still answers.** `available` is false when Google sign-in
+    has no client id, client secret or web address configured, or when
+    `connections.google.enabled` is off. `start` and `complete` then answer 400
+    `CONNECTION_UNAVAILABLE`, and the clients hide the button. Stored connections stay as they
+    are.
+servers:
+- url: http://localhost:8099/api/v1
+  description: Generated server url
+paths:
+  /connections:
+    get:
+      tags:
+      - connections-controller
+      operationId: get
+      responses:
+        '200':
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: '#/components/schemas/ConnectionsDTO'
+      summary: What the Connected apps block shows
+      description: |
+        Whether this server can connect anything, and the state of the caller's one Google
+        account. An account that never connected gets the same shape with `connected` false,
+        `account` null and both sources at `OFF` with an empty `granted`. Reads one row and
+        calls nobody.
+  /connections/google/start:
+    post:
+      tags:
+      - connections-controller
+      operationId: start
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GoogleStartRequest'
+        required: true
+      responses:
+        '200':
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: '#/components/schemas/GoogleStartResponse'
+        '400':
+          description: '`CONNECTION_UNAVAILABLE`: this server has no Google client.
+            `INVALID_REQUEST`: both levels are `OFF`, or a field is missing. A level or a
+            client outside its enum answers 400 too.'
+      summary: Begin a trip to Google's consent screen
+      description: |
+        Stores a ticket for the caller and answers the address to open. The same route serves a
+        first connection, a reconnection and a request for a higher level, since each of them
+        needs Google's screen.
+
+        Send the levels wanted for both apps every time, the app that is not changing included.
+        Google answers with the scopes of this one request plus those granted before
+        (`include_granted_scopes`), and the levels stored at `complete` come from the ticket, so
+        an app sent as `OFF` here is stored as `OFF`.
+
+        The address asks Google for offline access and always shows the consent screen, which
+        is what makes Google return a refresh token. It carries a login hint: the Google address
+        already connected, or the caller's Beyou email when they sign in with Google. Google
+        still lets the person pick another account.
+
+        A new call deletes the caller's earlier ticket, so only the latest trip can be
+        completed.
+  /connections/google/complete:
+    post:
+      tags:
+      - connections-controller
+      operationId: complete
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GoogleCompleteRequest'
+        required: true
+      responses:
+        '200':
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: '#/components/schemas/ConnectionsDTO'
+        '400':
+          description: '`CONNECTION_TICKET_INVALID`: the `state` is unknown, was started by
+            another account, is older than 15 minutes or was already used.
+            `CONNECTION_OAUTH_FAILED`: Google refused the `code`, or the person left both apps
+            unticked. `CONNECTION_UNAVAILABLE`: this server has no Google client.
+            `INVALID_REQUEST`: a blank or oversized field.'
+      summary: Finish the trip with what Google handed back
+      description: |
+        Takes the `code` and the `state` from the return address, untouched. The ticket is
+        checked and deleted first, then the code is exchanged at Google, so a `state` works
+        once even when the exchange fails afterwards.
+
+        The stored level of each app is the level on the ticket, lowered to what Google granted.
+        A person who asked for `ACT` in both apps and unticked Gmail on Google's screen ends
+        with Gmail at `OFF` and an empty `granted` for it. When Google granted neither app the
+        new grant is revoked at Google and nothing is stored.
+
+        A Google address different from the one connected before replaces it, and the earlier
+        account's grant is revoked at Google. The same address keeps its row and gets the new
+        token. `needsReconnect` is cleared either way.
+  /connections/google/sources/{source}:
+    put:
+      tags:
+      - connections-controller
+      operationId: setLevel
+      parameters:
+      - name: source
+        in: path
+        required: true
+        description: '`GOOGLE_CALENDAR` or `GMAIL`.'
+        schema:
+          $ref: '#/components/schemas/GoogleSource'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SourceLevelRequest'
+        required: true
+      responses:
+        '200':
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: '#/components/schemas/ConnectionsDTO'
+        '400':
+          description: '`CONNECTION_NOT_CONNECTED`: no Google account is connected.
+            `INVALID_REQUEST`: no `level` in the body. An unknown `source` or `level` answers
+            400 too.'
+        '409':
+          description: '`CONNECTION_CONSENT_NEEDED`: the level is above what Google granted for
+            this app, or the account is marked `needsReconnect`. Nothing changed. Call `start`
+            to ask Google.'
+      summary: Change how far the assistant may go in one app
+      description: |
+        Sets the level of one app inside what Google already granted. A client may send `OFF`
+        at any time, and any level listed in that source's `granted`. Lowering a level and
+        raising it back need nothing from Google, because the scopes stay granted.
+
+        `OFF` is accepted even while the account is marked `needsReconnect`. Setting both apps
+        to `OFF` keeps the account connected. `DELETE /connections/google` is the route that
+        removes it.
+  /connections/google:
+    delete:
+      tags:
+      - connections-controller
+      operationId: disconnect
+      responses:
+        '200':
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: '#/components/schemas/ConnectionsDTO'
+      summary: Disconnect the Google account
+      description: |
+        Revokes the grant at Google, deletes the row with its encrypted token, drops the access
+        token held in memory and switches the own check off. The answer is the disconnected
+        state. Calling it with nothing connected answers the same 200.
+
+        Proposals already in the queue stay. Approving one of them afterwards answers 200 with
+        the card still `PENDING` and `CONNECTION_NOT_CONNECTED` in `errorKey`.
+  /agent/approvals:
+    get:
+      tags:
+      - agent-approvals-controller
+      operationId: list
+      responses:
+        '200':
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: '#/components/schemas/ApprovalsDTO'
+      summary: The approval queue
+      description: |
+        What waits for the caller's answer, and what was settled lately.
+
+        The read tidies the queue before it answers. Proposals past their `expiresAt` become
+        `EXPIRED`. A proposal claimed by an Approve more than five minutes ago and never closed
+        becomes `FAILED` with `GOOGLE_REQUEST_FAILED`: the server stopped halfway, nobody knows
+        whether the action ran, and it is never retried. Closed proposals created more than 30
+        days ago are deleted.
+  /agent/approvals/{id}/approve:
+    post:
+      tags:
+      - agent-approvals-controller
+      operationId: approve
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: The proposal as it stands after the attempt. Read `status` from the
+            body. `DONE` went through, `FAILED` was tried and refused, and `PENDING` with an
+            `errorKey` means nothing was attempted and the card still waits.
+          content:
+            '*/*':
+              schema:
+                $ref: '#/components/schemas/ApprovalDTO'
+        '404':
+          description: '`APPROVAL_NOT_FOUND`: no such proposal, or it belongs to someone else.'
+        '409':
+          description: '`APPROVAL_CLOSED`: the proposal was already answered, or another
+            request is running it right now. `APPROVAL_EXPIRED`: the proposal is past its
+            moment, whether this request found it so or an earlier read of the queue had
+            already stored it as `EXPIRED`.'
+      summary: Say yes, and run the action
+      description: |
+        Runs what the card says and answers when Google or Beyou has answered, which can take
+        several seconds. The clients wait 45 seconds for it.
+
+        The claim is one conditional update, so of two taps on Approve one runs the action and
+        the other gets 409 `APPROVAL_CLOSED`.
+
+        By kind: `GOOGLE_CALENDAR_EVENT` inserts an event on the primary Google calendar and
+        needs Google Calendar at `ACT`. `GMAIL_SEND` sends one plain-text email from the
+        person's own address and needs Gmail at `ACT`. For a reply the server first reads the
+        message being answered, so the mail joins that conversation, and when that message is
+        gone the mail still goes, as a new conversation. `CALENDAR_TASK` creates a task on
+        Beyou's calendar and touches nothing at Google.
+
+        Outcomes in the 200 body:
+
+        - `DONE`: the action went through. `link` is the Google event's page for an event,
+          `/calendar?date=<date>` for a task and null for mail.
+        - `FAILED`: the action was tried and did not go through. `errorKey` carries the reason,
+          `GOOGLE_REQUEST_FAILED` when Google gave none. The card is closed and Approve is
+          over for it. The person asks the assistant again.
+        - `PENDING` with `errorKey` `CONNECTION_NOT_CONNECTED`, `CONNECTION_CONSENT_NEEDED` or
+          `GOOGLE_API_DISABLED`: nothing was attempted at Google. The card keeps waiting and
+          Approve works again once the connection or the level is fixed.
+  /agent/approvals/{id}/reject:
+    post:
+      tags:
+      - agent-approvals-controller
+      operationId: reject
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: '#/components/schemas/ApprovalDTO'
+        '404':
+          description: '`APPROVAL_NOT_FOUND`: no such proposal, or it belongs to someone else.'
+        '409':
+          description: '`APPROVAL_CLOSED`: the proposal was already answered, or an Approve
+            is running it right now. `APPROVAL_EXPIRED`: an earlier read of the queue stored
+            it as `EXPIRED`.'
+      summary: Say no
+      description: |
+        Closes the card as `REJECTED` and does nothing else. Google is never called. The
+        assistant's `getPendingApprovals` tool returns recent answers beside the waiting cards,
+        so it can see a rejection before it proposes the same thing again.
+  /agent/home:
+    get:
+      tags:
+      - agent-home-controller
+      operationId: home
+      responses:
+        '200':
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: '#/components/schemas/AgentHomeDTO'
+      summary: What the assistant's first screen needs on arrival
+      description: |
+        How many proposals wait and where the own check stands, in one small read. Late
+        proposals are turned into `EXPIRED` before they are counted, so the number matches the
+        `pending` list of `GET /agent/approvals`.
+  /agent/home/seen:
+    post:
+      tags:
+      - agent-home-controller
+      operationId: seen
+      responses:
+        '200':
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: '#/components/schemas/AgentHomeDTO'
+      summary: The person has seen the latest note
+      description: |
+        Clears `unread`. A client calls it when the person opens the "Assistant updates"
+        conversation or dismisses the notice about it. Calling it with nothing unread answers
+        the same 200.
+  /agent/proactive:
+    put:
+      tags:
+      - agent-home-controller
+      operationId: setProactive
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProactiveRequest'
+        required: true
+      responses:
+        '200':
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: '#/components/schemas/AgentHomeDTO'
+        '400':
+          description: '`CONNECTION_NOT_CONNECTED`: turning it on with no app at `READ` or
+            above. `INVALID_REQUEST`: no `enabled` in the body.'
+      summary: Turn the assistant's own check on or off
+      description: |
+        The switch is off for every account until its owner turns it on. Turning it on needs
+        something outside Beyou to read: Google Calendar or Gmail at `READ` or above, on an
+        account that is not marked `needsReconnect`. Turning it off always works.
+
+        Disconnecting Google switches it off as well, and connecting again leaves it off.
+  /agent/proactive/run:
+    post:
+      tags:
+      - agent-home-controller
+      operationId: run
+      responses:
+        '200':
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: '#/components/schemas/AgentPassResultDTO'
+        '429':
+          description: The `agent-pass` bucket is empty, 30 calls per user per hour.
+      summary: Run one check now
+      description: |
+        The "Run now" button. Does what the daily check does and holds the request for as long
+        as Google and the model take, up to about ninety seconds. The clients wait a hundred.
+
+        It works whether the switch is on or off, and whether or not the scheduled run is
+        paused on the server. It needs a configured model and an app at `READ`, and answers
+        `UNAVAILABLE` without them. A second request while one is still running answers
+        `QUIET` at once.
+
+        A run asked for by hand reads the mail and the calendar even when nothing changed since
+        the last one. The scheduled run skips the model call on such a day.
+components:
+  schemas:
+    ConnectionLevel:
+      type: string
+      enum:
+      - 'OFF'
+      - READ
+      - ACT
+      description: |
+        How far the assistant may go in one app. The order is the meaning, since each level
+        includes the ones before it.
+
+        - OFF: the assistant does not touch the app.
+        - READ: it reads.
+        - ACT: it reads, and it may propose actions that wait for the person's yes. Nothing is
+          written at Google without an Approve.
+
+        CHECK constraints on `connected_accounts` and `connection_tickets` mirror the list.
+    GoogleSource:
+      type: string
+      enum:
+      - GOOGLE_CALENDAR
+      - GMAIL
+      description: The two Google apps a person can let the assistant into, each with its own
+        level.
+    ConnectionClient:
+      type: string
+      enum:
+      - WEB
+      - MOBILE
+      description: |
+        Which app is leaving for Google's consent screen. Google always returns to the web
+        address. The value decides the prefix of the OAuth `state`, `gconn.w.` for WEB and
+        `gconn.m.` for MOBILE, and the page that receives Google's answer reads that prefix to
+        finish there or hand the answer to the phone.
+    GoogleStartRequest:
+      type: object
+      required:
+      - calendar
+      - gmail
+      - client
+      properties:
+        calendar:
+          $ref: '#/components/schemas/ConnectionLevel'
+          description: The level wanted in Google Calendar after this trip.
+        gmail:
+          $ref: '#/components/schemas/ConnectionLevel'
+          description: The level wanted in Gmail after this trip. At least one of the two has
+            to be above `OFF`.
+        client:
+          $ref: '#/components/schemas/ConnectionClient'
+    GoogleStartResponse:
+      type: object
+      properties:
+        authUrl:
+          type: string
+          description: The address of Google's consent screen. Open it as it is. The test
+            stacks, which run a fake Google, answer a relative address that goes straight back
+            to the web app.
+    GoogleCompleteRequest:
+      type: object
+      required:
+      - code
+      - state
+      properties:
+        code:
+          type: string
+          maxLength: 2048
+          description: The `code` query parameter Google put on the return address.
+        state:
+          type: string
+          maxLength: 200
+          description: The `state` query parameter from the same address, starting with
+            `gconn.w.` or `gconn.m.`.
+    SourceLevelRequest:
+      type: object
+      required:
+      - level
+      properties:
+        level:
+          $ref: '#/components/schemas/ConnectionLevel'
+          description: '`OFF`, or a level listed in the source''s `granted`.'
+    ConnectionsDTO:
+      type: object
+      properties:
+        available:
+          type: boolean
+          description: False when this server has no Google client. The clients hide the
+            connect button then.
+        google:
+          $ref: '#/components/schemas/Google'
+    Google:
+      type: object
+      properties:
+        connected:
+          type: boolean
+          description: A Google account is stored for the caller. It stays true while the
+            account is marked `needsReconnect`.
+        account:
+          type:
+          - string
+          - 'null'
+          description: The Google address, or null when nothing is connected.
+        needsReconnect:
+          type: boolean
+          description: Google refused the stored grant. The assistant treats both apps as `OFF`
+            whatever `level` says, until the person goes through `start` and `complete` again.
+        sources:
+          type: array
+          description: Always both apps, Google Calendar first.
+          items:
+            $ref: '#/components/schemas/Source'
+    Source:
+      type: object
+      properties:
+        source:
+          $ref: '#/components/schemas/GoogleSource'
+        level:
+          $ref: '#/components/schemas/ConnectionLevel'
+          description: What the person chose, never above what Google granted.
+        granted:
+          type: array
+          description: The levels Google has given scopes for. Empty, `[READ]` or
+            `[READ, ACT]`. A level outside the list needs a trip to Google's screen.
+          items:
+            $ref: '#/components/schemas/ConnectionLevel'
+    ApprovalKind:
+      type: string
+      enum:
+      - GOOGLE_CALENDAR_EVENT
+      - GMAIL_SEND
+      - CALENDAR_TASK
+      description: |
+        What a proposal does once approved.
+
+        - GOOGLE_CALENDAR_EVENT: a new event on the person's primary Google calendar.
+        - GMAIL_SEND: one email sent from the person's Gmail address.
+        - CALENDAR_TASK: a task on Beyou's own calendar. The own check is the only source of
+          these.
+    ApprovalStatus:
+      type: string
+      enum:
+      - PENDING
+      - DONE
+      - REJECTED
+      - EXPIRED
+      - FAILED
+      description: |
+        - PENDING: waiting for an answer.
+        - DONE: approved and carried out.
+        - REJECTED: the person said no.
+        - EXPIRED: nobody answered before its moment passed.
+        - FAILED: approved, and the action did not go through.
+    ApprovalOrigin:
+      type: string
+      enum:
+      - CHAT
+      - PASS
+      description: Where a proposal came from. CHAT is a conversation the person was having.
+        PASS is the assistant's own check, with nobody at the keyboard.
+    ApprovalsDTO:
+      type: object
+      properties:
+        pending:
+          type: array
+          description: Every proposal waiting for an answer, oldest first, which is the order
+            they were proposed in. Twenty at most.
+          items:
+            $ref: '#/components/schemas/ApprovalDTO'
+        recent:
+          type: array
+          description: Proposals that ended in the last seven days, the latest to end first,
+            twenty at most. A proposal ends when it is answered, and one nobody answered ends
+            at its expiry.
+          items:
+            $ref: '#/components/schemas/ApprovalDTO'
+    ApprovalDTO:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        kind:
+          $ref: '#/components/schemas/ApprovalKind'
+        status:
+          $ref: '#/components/schemas/ApprovalStatus'
+        title:
+          type: string
+          description: One line for the card, 255 characters at most. The event's title, the
+            email's subject or the task's title.
+        detail:
+          type: object
+          additionalProperties: {}
+          description: |
+            Everything the action will use, so the card shows exactly what an Approve does.
+            The keys depend on `kind`.
+
+            - GOOGLE_CALENDAR_EVENT: `title`, `date` (YYYY-MM-DD), `start` and `end` (HH:mm,
+              both null for a whole-day event), `description` (2000 characters at most) and
+              `location` (255 at most).
+            - GMAIL_SEND: `to` (a list of one to five addresses), `subject`, `body` (plain
+              text, 5000 characters at most) and `replyToMessageId` (the Gmail id of the
+              message being answered, or null for a new email).
+            - CALENDAR_TASK: `title`, `date`, `time` (HH:mm or null) and `note` (1000
+              characters at most).
+        reason:
+          type:
+          - string
+          - 'null'
+          description: Why the assistant proposes it, in its own words. 500 characters at most.
+        origin:
+          $ref: '#/components/schemas/ApprovalOrigin'
+        createdAt:
+          type: string
+          format: date-time
+        expiresAt:
+          type: string
+          format: date-time
+          description: The moment after which the proposal expires unanswered. An event's
+            start, seven days after an email was proposed, or the end of a task's day.
+        decidedAt:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: When the person answered. Null while `status` is `PENDING` and on a
+            proposal that expired.
+        errorKey:
+          type:
+          - string
+          - 'null'
+          description: An i18n key. On a `FAILED` proposal it says why the action did not go
+            through. On a `PENDING` one it says why the last Approve could not run it, and the
+            proposal is still waiting.
+        link:
+          type:
+          - string
+          - 'null'
+          description: Once `DONE`, where the result opens. The Google event's page, or a path
+            inside Beyou for a task. Null for mail.
+    ProactiveRequest:
+      type: object
+      required:
+      - enabled
+      properties:
+        enabled:
+          type: boolean
+    AgentHomeDTO:
+      type: object
+      properties:
+        pendingApprovals:
+          type: integer
+          format: int64
+          description: How many proposals wait for an answer, expired ones left out.
+        proactive:
+          $ref: '#/components/schemas/Proactive'
+    Proactive:
+      type: object
+      description: Where the assistant's own check stands for the caller.
+      properties:
+        available:
+          type: boolean
+          description: True when a model is configured and at least one app is readable. The
+            clients disable the switch while it is false.
+        enabled:
+          type: boolean
+          description: The switch. It reads false whenever `available` is false, whatever is
+            stored.
+        lastRunAt:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: When the last check ran to its end, scheduled or asked for by hand. A
+            run that answered `UNAVAILABLE` leaves it alone. Null before the first one.
+        updatesChatId:
+          type:
+          - string
+          - 'null'
+          format: uuid
+          description: The conversation the check writes into, once it has written something.
+            A conversation the person deleted is replaced by a new one at the next note.
+        unread:
+          type: boolean
+          description: The check wrote a note since the person last looked. Cleared by
+            `POST /agent/home/seen`.
+    Outcome:
+      type: string
+      enum:
+      - POSTED
+      - QUIET
+      - UNAVAILABLE
+      description: |
+        - POSTED: a note was written into the updates conversation.
+        - QUIET: nothing worth saying, or another run was already in flight.
+        - UNAVAILABLE: no model, nothing connected, or Google or the model did not answer this
+          time.
+    AgentPassResultDTO:
+      type: object
+      properties:
+        outcome:
+          $ref: '#/components/schemas/Outcome'
+        home:
+          $ref: '#/components/schemas/AgentHomeDTO'
+          description: The home state as it stands after the run, so the client needs no second
+            read.

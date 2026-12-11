@@ -1,6 +1,6 @@
 ---
 title: "Modelo de Domínio"
-summary: "Cada entidade do Beyou: o ciclo central de hábitos, tarefas, metas e rotinas, mais as famílias de histórico, snapshots, Modo Foco, humor, calendário, quadro de Ideias, Segundo Cérebro, caderno de estudos, feedback e chats de IA construídas ao redor."
+summary: "Cada entidade do Beyou: o ciclo central de hábitos, tarefas, metas e rotinas, mais as famílias de histórico, snapshots, Modo Foco, humor, calendário, quadro de Ideias, Segundo Cérebro, caderno de estudos, feedback, chats de IA e apps de fora construídas ao redor."
 ---
 
 Este documento cobre cada entidade do domínio do Beyou, explicando o que cada uma faz pelo usuário e como está estruturada no banco de dados. O objetivo é um modelo mental claro da camada de dados antes de ler ou escrever código.
@@ -9,7 +9,7 @@ Uma regra de base molda tudo aqui: o schema pertence ao Flyway. As migrações e
 
 ## O quadro geral
 
-O domínio do Beyou gira em torno de uma ideia simples: o usuário cria hábitos, tarefas e metas, os organiza em categorias e os executa em rotinas diárias. Cada check gera XP e escreve histórico. Ao redor desse ciclo central ficam as famílias de apoio: as linhas de histórico diário, os snapshots imutáveis de rotina, os ciclos e micro-tarefas do Modo Foco, os registros de humor e o diário, as tarefas com data do calendário, as notas do quadro de Ideias, o perfil e as perguntas do Segundo Cérebro, o caderno de estudos, as threads de feedback e os chats do agente de IA.
+O domínio do Beyou gira em torno de uma ideia simples: o usuário cria hábitos, tarefas e metas, os organiza em categorias e os executa em rotinas diárias. Cada check gera XP e escreve histórico. Ao redor desse ciclo central ficam as famílias de apoio: as linhas de histórico diário, os snapshots imutáveis de rotina, os ciclos e micro-tarefas do Modo Foco, os registros de humor e o diário, as tarefas com data do calendário, as notas do quadro de Ideias, o perfil e as perguntas do Segundo Cérebro, o caderno de estudos, as threads de feedback, os chats do agente de IA, e a conta do Google que a pessoa conectou ao assistente com a fila de aprovação dela.
 
 ```mermaid
 flowchart TD
@@ -619,6 +619,78 @@ documento de segurança para a regra de resolução que essas linhas alimentam.
 - **AgentMessage** (tabela agent_message): deliberadamente sem relacionamento JPA com o Chat, só uma coluna chatId com o cascade por conta de uma FK do banco. Cada mensagem guarda o papel, um array JSON de segmentos de conteúdo e um sequenceId, único por chat, que torna a ordenação explícita em vez de dependente de timestamp.
 - O Spring AI gerencia sua própria tabela spring_ai_chat_memory para a janela de curto prazo do modelo; ela não tem entidade JPA.
 - O prompt de sistema de cada turno também leva o perfil do Segundo Cérebro da pessoa, os nomes das coisas sobre as quais ela tem anotações, e a intenção da última revisão da semana quando ela tem uma. Isso não é estado do agente: mora em second_brain_facts, second_brain_notes e second_brain_weekly_reviews (acima). O modelo acrescenta por `rememberAboutUser` e `rememberAboutItem`, mas não consegue editar nem apagar, e limpar todas as conversas deixa tudo no lugar.
+- Um segmento de ferramenta pode levar `approvalId`, o id de uma linha de agent_approvals (abaixo). A checagem própria do assistente escreve os recados dela como mensagens do assistente em uma conversa por conta, "Novidades do assistente", cujo id fica em agent_proactive.
+
+## Apps de fora e a fila de aprovação
+
+**Papel no produto**: o assistente lê o Google Agenda e o Gmail de quem conectou uma conta do Google, propõe eventos e e-mails que esperam um Aprovar, e consegue checar o e-mail novo e a agenda uma vez por dia sem ninguém no teclado. Quatro tabelas chegaram juntas na V50. Nenhuma delas guarda e-mail ou evento. O fluxo está no [tópico do agente de IA](/architecture/ai-agent) e as rotas estão na [API de Conexões](/api/connections).
+
+**ConnectedAccount** (tabela connected_accounts): a única conta do Google de uma pessoa.
+
+| Campo | Tipo | Notas |
+|-------|------|-------|
+| id | UUID | |
+| userId | UUID | FK para users com ON DELETE CASCADE. Único junto com `provider`, e essa constraint é o índice que toda leitura usa |
+| provider | ConnectionProvider (varchar 20) | `GOOGLE`, o único valor até agora, com um CHECK espelhando o enum |
+| accountEmail | varchar 320, anulável | O endereço do Google. A página o mostra e a próxima ida ao Google o usa como sugestão de login |
+| refreshTokenEnc | text | O refresh token do Google, cifrado com AES-256-GCM pelo `TokenCipher`. Nenhuma rota o devolve e a exportação o deixa de fora |
+| grantedScopes | text | Os escopos que o Google concedeu, separados por espaço. O teto de cada app é calculado a partir deles |
+| calendarLevel / gmailLevel | ConnectionLevel (varchar 8) | `OFF`, `READ` ou `ACT`, cada um com um CHECK. O que a pessoa escolheu, limitado ao que os escopos cobrem |
+| needsReconnect | boolean, padrão false | O Google recusou a concessão guardada. Todo nível vale como `OFF` enquanto estiver marcado |
+| createdAt / updatedAt | Instant | |
+
+- Conectar de novo com o mesmo endereço do Google atualiza a linha. Outro endereço toma o lugar dela, e a concessão anterior é revogada no Google.
+- Desconectar revoga a concessão no Google e apaga a linha. A exclusão da conta lê o token antes de o cascade rodar e o revoga depois do commit.
+
+**ConnectionTicket** (tabela connection_tickets): uma ida à tela de consentimento do Google que ainda não voltou.
+
+| Campo | Tipo | Notas |
+|-------|------|-------|
+| id | UUID | |
+| userId | UUID | FK para users com ON DELETE CASCADE, indexada. A conta que começou a ida é a única que consegue terminá-la |
+| ticketHash | varchar 64, único | O SHA-256 do `state` do OAuth, em hexadecimal. O state em si nunca é guardado |
+| client | ConnectionClient (varchar 8) | `WEB` ou `MOBILE`, com um CHECK |
+| calendarLevel / gmailLevel | ConnectionLevel (varchar 8) | Os níveis pedidos, aplicados quando a ida se completa |
+| expiresAt | Instant | 15 minutos depois do início |
+| createdAt | Instant | |
+
+- Uma conta tem um ticket por vez, porque um início novo apaga os anteriores.
+- Completar uma ida apaga o ticket dela, e é esse delete que faz um state valer uma vez só.
+
+**AgentApproval** (tabela agent_approvals): uma coisa que o assistente quer fazer, ainda esperando a resposta da pessoa ou já respondida.
+
+| Campo | Tipo | Notas |
+|-------|------|-------|
+| id | UUID | |
+| userId | UUID | FK para users com ON DELETE CASCADE. Indexado junto com `status` e `createdAt` |
+| kind | ApprovalKind (varchar 30) | `GOOGLE_CALENDAR_EVENT`, `GMAIL_SEND` ou `CALENDAR_TASK`, com um CHECK |
+| status | ApprovalStatus (varchar 12) | `PENDING`, `DONE`, `REJECTED`, `EXPIRED` ou `FAILED`, com um CHECK |
+| title | varchar 255 | A linha única do cartão |
+| detail | text | A ação inteira como JSON, com chaves que dependem do tipo. Os destinatários e o corpo de um e-mail estão aqui |
+| reason | varchar 500, anulável | Por que o assistente propõe aquilo |
+| origin | ApprovalOrigin (varchar 8) | `CHAT` para uma conversa, `PASS` para a checagem própria do assistente, com um CHECK |
+| chatId | UUID, anulável | A conversa em que foi proposta. Não tem FK de propósito, então apagar uma conversa deixa na fila uma decisão que ainda é devida |
+| createdAt / expiresAt | Instant | `expiresAt` é o início de um evento, sete dias depois de um e-mail ser proposto, ou o fim do dia de uma tarefa |
+| decidedAt | Instant, anulável | Preenchido pela reserva de um Aprovar e por um Rejeitar. Uma reserva solta o devolve a null |
+| errorKey | varchar 60, anulável | Por que uma proposta `FAILED` falhou, ou por que o último Aprovar de uma `PENDING` não conseguiu rodar |
+| link | varchar 1000, anulável | Onde o resultado abre depois de `DONE` |
+
+- No máximo 20 propostas ficam `PENDING` por conta (`AgentApproval.MAX_PENDING`), regra que o `ApprovalService` aplica.
+- Toda mudança de status é um update condicional no repositório (`claim`, `release`, `finish`, `reject`, `expire`, `failStuck`) que confere o estado esperado, então de dois pedidos só um muda a linha.
+- Uma leitura da fila apaga as linhas fechadas que terminaram há mais de 30 dias, contando a partir de `decided_at`, ou de `expires_at` na linha que ninguém respondeu.
+
+**AgentProactive** (tabela agent_proactive): como está a checagem própria do assistente em uma conta.
+
+| Campo | Tipo | Notas |
+|-------|------|-------|
+| userId | UUID | A chave primária, e a FK para users com ON DELETE CASCADE |
+| enabled | boolean, padrão false | A chave da pessoa. Uma conta sem linha vale como desligada |
+| lastRunAt | Instant, anulável | Quando a última checagem rodou até o fim |
+| lastRunDay | LocalDate, anulável | O dia local da conta na última rodada agendada, que mantém o scheduler em uma rodada por dia |
+| mailSeenUntil | Instant, anulável | O momento até o qual o e-mail novo foi olhado. É tudo o que o Beyou guarda sobre uma caixa de e-mail |
+| updatesChatId | UUID, anulável | A conversa em que a checagem escreve. Sem FK: uma conversa apagada é substituída no próximo recado |
+| unread | boolean, padrão false | Um recado foi escrito desde a última vez que a pessoa olhou |
+| createdAt / updatedAt | Instant | |
 
 ## Entidades de auth e conta
 
@@ -726,6 +798,8 @@ Entender os cascades importa acima de tudo na exclusão de conta, que depende de
 | StudyCycle (nível de banco) | Os dias, tópicos, blocos, lap blocks e voltas fechadas; StudySession.cycle_id | ON DELETE CASCADE, e SET NULL na sessão | Apagar um ciclo leva tudo que está embaixo dele. Uma sessão lançada fica como histórico do tópico |
 | User (nível de banco) | Linhas de FocusCycle, FocusMicroTask, FederatedIdentity, MoodEntry, CalendarTask, QuickNote, NotificationPreferences, NotificationSend | ON DELETE CASCADE | Por conta da FK do banco |
 | User (nível de banco) | Linhas de SecondBrainSourceSetting, SecondBrainFact, SecondBrainQuestion, SecondBrainInsight, SecondBrainNote, SecondBrainWeeklyReview | ON DELETE CASCADE | Por conta da FK do banco. As chaves, o perfil, as perguntas com as respostas, a visão geral, as anotações e as revisões da semana vão embora com a conta |
+| User (nível de banco) | Linhas de ConnectedAccount, ConnectionTicket, AgentApproval, AgentProactive | ON DELETE CASCADE | Por conta da FK do banco. A concessão também é revogada no Google depois que a exclusão faz commit |
+| Chat (sem FK) | AgentApproval.chat_id, AgentProactive.updates_chat_id | Nenhum | Apagar uma conversa deixa na fila as propostas que ela enfileirou, e a checagem própria abre uma conversa nova no próximo recado |
 | Habit, Goal, DiaryRoutine, Category (nível de serviço) | Linhas de SecondBrainNote sobre eles | Movidas, nunca apagadas | `SecondBrainHooks` na própria transação da exclusão. Não há FK, porque o assunto de uma anotação pode estar em quatro tabelas. Um hábito ou uma meta passa as anotações para a primeira categoria por nome; uma rotina, uma categoria, ou um hábito ou meta sem categoria as deixa LOOSE. Uma pergunta NEW_THING sobre a coisa, aberta ou em espera, é apagada, e uma pergunta DRIFT aberta também |
 | Task (nível de banco) | QuickNote.converted_task_id | ON DELETE SET NULL | A nota arquivada fica e deixa de apontar para a tarefa. Apagar uma tarefa nunca é barrado pelo post-it de onde ela veio |
 | ItemGroup (nível de banco) | Linhas de item_group_days | ON DELETE CASCADE | Os dias não significam nada sem o item. O runbook de exclusão de conta apaga grupos de item em SQL direto, e uma FK comum bloquearia isso |
@@ -830,6 +904,13 @@ flowchart LR
     spring_ai_chat_memory
   end
 
+  subgraph connections["Apps de fora"]
+    connected_accounts
+    connection_tickets
+    agent_approvals
+    agent_proactive
+  end
+
   subgraph auth["Auth"]
     refresh_tokens
     federated_identities
@@ -845,4 +926,4 @@ flowchart LR
   end
 ```
 
-Todas as chaves primárias são UUIDs, exceto a de xp_by_level, cuja chave é o próprio level, e a de second_brain_sources, que é o par usuário e fonte. Os timestamps são definidos por callbacks de ciclo de vida do JPA. As tabelas docs_* seguem um padrão repetido: uma raiz de tópico com chave única mais uma linha de conteúdo por idioma, importadas do repositório beyou-arch-design.
+Todas as chaves primárias são UUIDs, exceto a de xp_by_level, cuja chave é o próprio level, e a de second_brain_sources, que é o par usuário e fonte. A chave de agent_proactive é o id do próprio usuário. Os timestamps são definidos por callbacks de ciclo de vida do JPA. As tabelas docs_* seguem um padrão repetido: uma raiz de tópico com chave única mais uma linha de conteúdo por idioma, importadas do repositório beyou-arch-design.

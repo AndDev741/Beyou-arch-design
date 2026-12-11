@@ -11,7 +11,7 @@ This is the map of the system as it runs in production: every client surface, th
 |-------|-------------|
 | **Web app** | React 18, TypeScript, Vite, Redux Toolkit, Axios, react-hook-form + Zod, i18next (en/pt), Tailwind CSS 3. The study notebook adds BlockNote on Mantine 8 for the editor and React Flow for the roadmap board. The Ideas board is React Flow too |
 | **Mobile app** | React Native + Expo (Android first), NativeWind, TypeScript. Shares the state, API client, and i18n packages with the web app through the monorepo |
-| **Backend** | Spring Boot 4.1, Java 25 (virtual threads), Spring Security, JWT (auth0 java-jwt), Spring AOP, Spring AI for the agent chat, onboarding suggestions, the daily briefing's prose, the study notebook's AI and Second Brain (one OpenAI-compatible LLM endpoint), PDFBox and jsoup for notebook sources |
+| **Backend** | Spring Boot 4.1, Java 25 (virtual threads), Spring Security, JWT (auth0 java-jwt), Spring AOP, Spring AI for the agent chat, onboarding suggestions, the daily briefing's prose, the study notebook's AI, Second Brain and the assistant's own check of mail and calendar (one OpenAI-compatible LLM endpoint), PDFBox and jsoup for notebook sources |
 | **Database** | PostgreSQL 17 in production (a CloudNativePG cluster; tests and the local stacks run 15), Flyway-owned schema (Hibernate validates it, never writes it), UUID primary keys, Caffeine cache in front of hot reads |
 | **Delivery** | GitHub Actions builds the backend image to GHCR; Flux (GitOps) rolls it out on a single-node k3s cluster; CI deploys the web and docs builds to Cloudflare Workers Static Assets with wrangler; Docker Compose for local development and e2e |
 | **Monitoring** | kube-prometheus-stack (Prometheus, Grafana), Loki + Alloy, GlitchTip (Sentry-compatible) |
@@ -93,6 +93,7 @@ erDiagram
 - **Calendar task**: a one-off task on a date, with an optional time and a reminder. It lives outside routines, pays a flat 10 XP when completed, and stays on its own day whether done or not.
 - **Quick note**: a post-it on the Ideas board, an inbox for raw ideas. Up to 500 characters, one of six colours, a spot on a free board and a stacking order. The server places a note that comes without a spot, at most 200 sit on the board at once, and a note can be archived, and turned into a task once. No XP.
 - **Second Brain**: what Beyou understands about a person, on one page. A profile of up to 20 short lines that every assistant conversation reads, dated notes about each habit, goal, routine and category that the person can correct or delete, the questions the page asked with their answers, one generated overview with a verdict (on course, drifting, or too early to tell), and six switches for which data it may read. Each closed week gets a review with its numbers against the week before and one intention for the week ahead. The page also reads eight weeks of routine history for patterns and names what the person is drifting from, both computed on every read with no model. Drift reaches the person in the morning dialog too, and by mail for an account that turned that on. Nothing on the page reaches the AI provider until the person asks for a first overview, and the page can turn its AI side off again. No XP.
+- **Outside apps**: one Google account a person connects to the assistant, with a level for Google Calendar and a level for Gmail (off, read, read and act). The assistant reads events and mail on request. Whatever it wants to do outside Beyou, a new calendar event or an email, waits in an approval queue for the person's Approve or Reject. An opt-in daily check reads new mail and three days of calendar and writes a note only when something deserves one. Mail and events are never stored.
 - **Feedback**: in-app feedback reports, delivered with optional screenshots and browsable by an admin.
 - **Study notebook**: everything is a page, a topic being the root one. A page can hold one roadmap board whose nodes open other pages, flashcards on a spaced schedule, and sources (PDF, link, text) a grounded study AI answers from with citations. A PDF uploaded from the app keeps its file and opens in a reader with highlights, search and questions about a passage. Study cycles put topics in a queue of time and goal blocks studied lap after lap, fed by pomodoros on the topic's pages and by sessions logged by hand.
 
@@ -142,7 +143,7 @@ sequenceDiagram
 
 ## API layer
 
-38 REST controllers organized by domain, all under `/api/v1`:
+42 REST controllers organized by domain, all under `/api/v1`:
 
 | Group | Controllers | Base paths |
 |-------|-----------|------------|
@@ -159,6 +160,7 @@ sequenceDiagram
 | **Daily Briefing** | DailyBriefing | /daily-briefing |
 | **User** | User, UserPhoto, UserExport | /user, /user/photo |
 | **AI** | AiAgent, Onboarding | /ai/agent, /onboarding |
+| **Outside apps** | Connections, AgentApprovals, AgentHome | /connections, /agent/approvals, /agent/home, /agent/proactive |
 | **Feedback** | Feedback, FeedbackAdmin | /feedback, /feedback/admin |
 | **Notifications** | NotificationPreferences | /notification/preferences, /notification/unsubscribe |
 | **Docs** | Architecture, Blog, Api, Project, Search, Import | /docs/* |
