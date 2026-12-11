@@ -3,8 +3,8 @@ info:
   title: Connections
   version: v0
   description: |
-    Outside apps for the assistant. A person connects one Google account on the Assistant page
-    and chooses how far the assistant may go in Google Calendar and in Gmail. Three controllers
+    Outside apps for the assistant. A person connects one Google account under Connected apps
+    (it opens from the assistant and sits on the Second Brain page) and chooses how far the assistant may go in Google Calendar and in Gmail. Three controllers
     share this page because they are one feature: `/connections` keeps the account and its two
     levels, `/agent/approvals` keeps the queue of what the assistant wants to do outside Beyou,
     and `/agent/home` with `/agent/proactive` keeps the assistant's own daily check. Every route
