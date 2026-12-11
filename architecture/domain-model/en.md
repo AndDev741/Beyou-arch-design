@@ -679,7 +679,7 @@ resolution rule these rows feed.
 
 - At most 20 proposals are `PENDING` per account (`AgentApproval.MAX_PENDING`), a rule `ApprovalService` enforces.
 - Every status change is a conditional update in the repository (`claim`, `release`, `finish`, `reject`, `expire`, `failStuck`) that matches the state it expects, so of two requests only one changes the row.
-- A read of the queue deletes closed rows created more than 30 days earlier.
+- A read of the queue deletes closed rows that ended more than 30 days earlier, counting from `decided_at`, or from `expires_at` for a row nobody answered.
 
 **AgentProactive** (table agent_proactive): where the assistant's own check stands for one account.
 

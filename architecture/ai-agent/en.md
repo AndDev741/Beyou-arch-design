@@ -181,7 +181,7 @@ Approve is `POST /agent/approvals/{id}/approve`, the only route in the server th
 
 A server that stops between claim and close leaves a row claimed and open, and nobody can tell whether the action ran. The next read of the queue closes any claim older than five minutes as `FAILED` with `GOOGLE_REQUEST_FAILED`. It is never retried.
 
-Expiry needs no scheduler. Every read of the queue first turns late rows into `EXPIRED`: an event at its start (a whole-day one at the start of the following day), an email after seven days, a task at the end of its day. The same read deletes closed proposals created more than 30 days earlier.
+Expiry needs no scheduler. Every read of the queue first turns late rows into `EXPIRED`: an event at its start (a whole-day one at the start of the following day), an email after seven days, a task at the end of its day. The same read deletes closed proposals that ended more than 30 days earlier. A proposal ends when it is answered, and one nobody answered ends at its expiry. An event can be proposed weeks ahead, so counting from the day it was made would delete it on the first read after the approval.
 
 ### The turn guard
 

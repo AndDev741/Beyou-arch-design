@@ -319,9 +319,9 @@ paths:
           description: '`APPROVAL_NOT_FOUND`: no such proposal, or it belongs to someone else.'
         '409':
           description: '`APPROVAL_CLOSED`: the proposal was already answered, or another
-            request is running it right now. `APPROVAL_EXPIRED`: this request found the
-            proposal past its moment and closed it. A proposal that an earlier read already
-            turned into `EXPIRED` answers `APPROVAL_CLOSED`.'
+            request is running it right now. `APPROVAL_EXPIRED`: the proposal is past its
+            moment, whether this request found it so or an earlier read of the queue had
+            already stored it as `EXPIRED`.'
       summary: Say yes, and run the action
       description: |
         Runs what the card says and answers when Google or Beyou has answered, which can take
@@ -369,8 +369,9 @@ paths:
         '404':
           description: '`APPROVAL_NOT_FOUND`: no such proposal, or it belongs to someone else.'
         '409':
-          description: '`APPROVAL_CLOSED`: the proposal was already answered or expired, or an
-            Approve is running it right now.'
+          description: '`APPROVAL_CLOSED`: the proposal was already answered, or an Approve
+            is running it right now. `APPROVAL_EXPIRED`: an earlier read of the queue stored
+            it as `EXPIRED`.'
       summary: Say no
       description: |
         Closes the card as `REJECTED` and does nothing else. Google is never called. The
@@ -635,8 +636,9 @@ components:
             $ref: '#/components/schemas/ApprovalDTO'
         recent:
           type: array
-          description: Proposals created in the last seven days that are no longer waiting,
-            newest first, twenty at most.
+          description: Proposals that ended in the last seven days, the latest to end first,
+            twenty at most. A proposal ends when it is answered, and one nobody answered ends
+            at its expiry.
           items:
             $ref: '#/components/schemas/ApprovalDTO'
     ApprovalDTO:

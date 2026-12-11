@@ -677,7 +677,7 @@ documento de segurança para a regra de resolução que essas linhas alimentam.
 
 - No máximo 20 propostas ficam `PENDING` por conta (`AgentApproval.MAX_PENDING`), regra que o `ApprovalService` aplica.
 - Toda mudança de status é um update condicional no repositório (`claim`, `release`, `finish`, `reject`, `expire`, `failStuck`) que confere o estado esperado, então de dois pedidos só um muda a linha.
-- Uma leitura da fila apaga as linhas fechadas que foram criadas há mais de 30 dias.
+- Uma leitura da fila apaga as linhas fechadas que terminaram há mais de 30 dias, contando a partir de `decided_at`, ou de `expires_at` na linha que ninguém respondeu.
 
 **AgentProactive** (tabela agent_proactive): como está a checagem própria do assistente em uma conta.
 

@@ -181,7 +181,7 @@ Aprovar é `POST /agent/approvals/{id}/approve`, a única rota do servidor que c
 
 Um servidor que para entre reservar e fechar deixa uma linha reservada e aberta, e ninguém sabe dizer se a ação rodou. A leitura seguinte da fila fecha como `FAILED`, com `GOOGLE_REQUEST_FAILED`, toda reserva com mais de cinco minutos. Ela nunca é tentada de novo.
 
-A expiração dispensa scheduler. Toda leitura da fila começa transformando as linhas atrasadas em `EXPIRED`: um evento na hora em que começa (o de dia inteiro no começo do dia seguinte), um e-mail depois de sete dias, uma tarefa no fim do dia dela. A mesma leitura apaga as propostas fechadas que foram criadas há mais de 30 dias.
+A expiração dispensa scheduler. Toda leitura da fila começa transformando as linhas atrasadas em `EXPIRED`: um evento na hora em que começa (o de dia inteiro no começo do dia seguinte), um e-mail depois de sete dias, uma tarefa no fim do dia dela. A mesma leitura apaga as propostas fechadas que terminaram há mais de 30 dias. Uma proposta termina quando é respondida, e a que ninguém respondeu termina na hora em que expira. Um evento pode ser proposto semanas antes, então contar a partir do dia em que a proposta foi feita apagaria o cartão na primeira leitura depois da aprovação.
 
 ### A guarda do turno
 
