@@ -1,6 +1,6 @@
 ---
 title: "Domain Model"
-summary: "Every entity in Beyou: the core loop of habits, tasks, goals, and routines, plus the history, snapshot, Focus Mode, mood, calendar, Ideas board, Second Brain, study notebook, feedback, and AI chat families built around it."
+summary: "Every entity in Beyou: the core loop of habits, tasks, goals, and routines, plus the history, snapshot, Focus Mode, mood, calendar, Ideas board, Second Brain, study notebook, feedback, AI chat, and outside apps families built around it."
 ---
 
 This document covers every entity in the Beyou domain, explaining what each one does for the user and how it is structured in the database. The goal is a clear mental model of the data layer before reading or writing code.
@@ -9,7 +9,7 @@ One ground rule shapes everything here: the schema belongs to Flyway. Migrations
 
 ## The big picture
 
-Beyou's domain revolves around a simple idea: a user creates habits, tasks, and goals, organizes them into categories, and executes them through daily routines. Every check generates XP and writes history. Around that core loop sit the supporting families: daily history rows, immutable routine snapshots, the Focus Mode's cycles and micro-tasks, mood entries and the journal, dated calendar tasks, the notes on the Ideas board, Second Brain's profile and questions, the study notebook, feedback threads, and the AI agent's chats.
+Beyou's domain revolves around a simple idea: a user creates habits, tasks, and goals, organizes them into categories, and executes them through daily routines. Every check generates XP and writes history. Around that core loop sit the supporting families: daily history rows, immutable routine snapshots, the Focus Mode's cycles and micro-tasks, mood entries and the journal, dated calendar tasks, the notes on the Ideas board, Second Brain's profile and questions, the study notebook, feedback threads, the AI agent's chats, and the Google account a person connected to the assistant with its approval queue.
 
 ```mermaid
 flowchart TD
@@ -621,6 +621,78 @@ resolution rule these rows feed.
 - **AgentMessage** (table agent_message): deliberately has no JPA relationship to Chat, just a chatId column with the cascade owned by a database FK. Each message stores its role, a JSON array of content segments, and a sequenceId, unique per chat, which makes ordering explicit instead of timestamp-dependent.
 - Spring AI manages its own spring_ai_chat_memory table for the model's short-term window; it has no JPA entity.
 - Every turn's system prompt also carries the person's Second Brain profile, the names of the things they have notes about, and the intention of their last weekly review when it has one. Those are not agent state: they live in second_brain_facts, second_brain_notes and second_brain_weekly_reviews (above). The model adds to them through `rememberAboutUser` and `rememberAboutItem` but cannot edit or delete them, and clearing all conversations leaves them in place.
+- A tool segment can carry `approvalId`, the id of a row in agent_approvals (below). The assistant's own check writes its notes as assistant messages into one conversation per account, "Assistant updates", whose id is kept in agent_proactive.
+
+## Outside apps and the approval queue
+
+**Product role**: the assistant reads a person's Google Calendar and Gmail once they connected a Google account, proposes events and emails that wait for an Approve, and can check new mail and the calendar once a day with nobody at the keyboard. Four tables arrived together in V50. None of them holds mail or events. The flow is in the [AI agent topic](/architecture/ai-agent) and the routes are in the [Connections API](/api/connections).
+
+**ConnectedAccount** (table connected_accounts): the one Google account of a person.
+
+| Field | Type | Notes |
+|-------|------|-------|
+| id | UUID | |
+| userId | UUID | FK to users with ON DELETE CASCADE. Unique together with `provider`, and that constraint is the index every read uses |
+| provider | ConnectionProvider (varchar 20) | `GOOGLE`, the only value so far, with a CHECK mirroring the enum |
+| accountEmail | varchar 320, nullable | The Google address. The page shows it and the next trip to Google uses it as the login hint |
+| refreshTokenEnc | text | Google's refresh token, encrypted with AES-256-GCM by `TokenCipher`. No route returns it and the export leaves it out |
+| grantedScopes | text | The scopes Google granted, separated by spaces. The ceiling of each app is computed from them |
+| calendarLevel / gmailLevel | ConnectionLevel (varchar 8) | `OFF`, `READ` or `ACT`, each with a CHECK. What the person chose, capped by what the scopes cover |
+| needsReconnect | boolean, default false | Google refused the stored grant. Every level reads as `OFF` while it is set |
+| createdAt / updatedAt | Instant | |
+
+- Connecting again with the same Google address updates the row. Another address takes its place, and the earlier grant is revoked at Google.
+- Disconnecting revokes the grant at Google and deletes the row. Account deletion reads the token before the cascade runs and revokes it after the commit.
+
+**ConnectionTicket** (table connection_tickets): a trip to Google's consent screen that has not come back yet.
+
+| Field | Type | Notes |
+|-------|------|-------|
+| id | UUID | |
+| userId | UUID | FK to users with ON DELETE CASCADE, indexed. The account that started the trip is the only one that can finish it |
+| ticketHash | varchar 64, unique | The SHA-256 of the OAuth `state`, in hex. The state itself is never stored |
+| client | ConnectionClient (varchar 8) | `WEB` or `MOBILE`, with a CHECK |
+| calendarLevel / gmailLevel | ConnectionLevel (varchar 8) | The levels asked for, applied when the trip completes |
+| expiresAt | Instant | 15 minutes after the start |
+| createdAt | Instant | |
+
+- An account has one ticket at a time, because a new start deletes the earlier ones.
+- Completing a trip deletes its ticket, and that delete is what makes a state work once.
+
+**AgentApproval** (table agent_approvals): one thing the assistant wants to do, still waiting for the person's answer or already answered.
+
+| Field | Type | Notes |
+|-------|------|-------|
+| id | UUID | |
+| userId | UUID | FK to users with ON DELETE CASCADE. Indexed together with `status` and `createdAt` |
+| kind | ApprovalKind (varchar 30) | `GOOGLE_CALENDAR_EVENT`, `GMAIL_SEND` or `CALENDAR_TASK`, with a CHECK |
+| status | ApprovalStatus (varchar 12) | `PENDING`, `DONE`, `REJECTED`, `EXPIRED` or `FAILED`, with a CHECK |
+| title | varchar 255 | The card's one line |
+| detail | text | The whole action as JSON, with keys that depend on the kind. An email's recipients and body are in it |
+| reason | varchar 500, nullable | Why the assistant proposes it |
+| origin | ApprovalOrigin (varchar 8) | `CHAT` for a conversation, `PASS` for the assistant's own check, with a CHECK |
+| chatId | UUID, nullable | The conversation it was proposed in. It has no FK on purpose, so deleting a conversation leaves a decision still owed in the queue |
+| createdAt / expiresAt | Instant | `expiresAt` is an event's start, seven days after an email was proposed, or the end of a task's day |
+| decidedAt | Instant, nullable | Set by the claim of an Approve and by a Reject. A released claim sets it back to null |
+| errorKey | varchar 60, nullable | Why a `FAILED` proposal failed, or why the last Approve of a `PENDING` one could not run |
+| link | varchar 1000, nullable | Where the result opens once `DONE` |
+
+- At most 20 proposals are `PENDING` per account (`AgentApproval.MAX_PENDING`), a rule `ApprovalService` enforces.
+- Every status change is a conditional update in the repository (`claim`, `release`, `finish`, `reject`, `expire`, `failStuck`) that matches the state it expects, so of two requests only one changes the row.
+- A read of the queue deletes closed rows created more than 30 days earlier.
+
+**AgentProactive** (table agent_proactive): where the assistant's own check stands for one account.
+
+| Field | Type | Notes |
+|-------|------|-------|
+| userId | UUID | The primary key, and the FK to users with ON DELETE CASCADE |
+| enabled | boolean, default false | The person's switch. An account with no row reads as off |
+| lastRunAt | Instant, nullable | When the last check ran to its end |
+| lastRunDay | LocalDate, nullable | The account's local day of the last scheduled run, which keeps the scheduler to one run a day |
+| mailSeenUntil | Instant, nullable | The moment up to which new mail was looked at. It is all Beyou keeps about a mailbox |
+| updatesChatId | UUID, nullable | The conversation the check writes into. No FK: a deleted conversation is replaced at the next note |
+| unread | boolean, default false | A note was written since the person last looked |
+| createdAt / updatedAt | Instant | |
 
 ## Auth and account entities
 
@@ -728,6 +800,8 @@ Understanding the cascades matters most at account deletion, which relies on the
 | StudyCycle (DB level) | Its days, topics, blocks, lap blocks and closed laps; StudySession.cycle_id | ON DELETE CASCADE, and SET NULL for the session | Deleting a cycle takes everything under it. A logged session stays as the topic's history |
 | User (DB level) | FocusCycle, FocusMicroTask, FederatedIdentity, MoodEntry, CalendarTask, QuickNote, NotificationPreferences, NotificationSend rows | ON DELETE CASCADE | Handled by the database FK |
 | User (DB level) | SecondBrainSourceSetting, SecondBrainFact, SecondBrainQuestion, SecondBrainInsight, SecondBrainNote, SecondBrainWeeklyReview rows | ON DELETE CASCADE | Handled by the database FK. The switches, the profile, the questions with their answers, the overview, the notes and the weekly reviews all go with the account |
+| User (DB level) | ConnectedAccount, ConnectionTicket, AgentApproval, AgentProactive rows | ON DELETE CASCADE | Handled by the database FK. The grant is also revoked at Google once the deletion commits |
+| Chat (no FK) | AgentApproval.chat_id, AgentProactive.updates_chat_id | None | Deleting a conversation leaves the proposals it queued in the queue, and the own check starts a new conversation at its next note |
 | Habit, Goal, DiaryRoutine, Category (service level) | SecondBrainNote rows about them | Moved, never deleted | `SecondBrainHooks` in the delete's own transaction. There is no FK, since a note's subject can be any of four tables. A habit or goal hands its notes to its first category by name; a routine, a category, or a habit or goal with no category turns them LOOSE. A NEW_THING question about the thing, open or waiting, is deleted, and so is an open DRIFT question |
 | Task (DB level) | QuickNote.converted_task_id | ON DELETE SET NULL | The archived note stays and stops pointing at the task. Deleting a task is never blocked by the post-it it came from |
 | ItemGroup (DB level) | item_group_days rows | ON DELETE CASCADE | The days mean nothing without the item. The account-deletion runbook deletes item groups in bulk SQL, which a plain FK would block |
@@ -832,6 +906,13 @@ flowchart LR
     spring_ai_chat_memory
   end
 
+  subgraph connections["Outside apps"]
+    connected_accounts
+    connection_tickets
+    agent_approvals
+    agent_proactive
+  end
+
   subgraph auth["Auth"]
     refresh_tokens
     federated_identities
@@ -847,4 +928,4 @@ flowchart LR
   end
 ```
 
-All primary keys are UUIDs except xp_by_level, whose key is the level itself, and second_brain_sources, which is keyed by the user and the source. Timestamps are set via JPA lifecycle callbacks. The docs_* tables follow one repeated pattern: a topic root with a unique key plus a per-locale content row, imported from the beyou-arch-design repository.
+All primary keys are UUIDs except xp_by_level, whose key is the level itself, and second_brain_sources, which is keyed by the user and the source. The key of agent_proactive is the user's own id. Timestamps are set via JPA lifecycle callbacks. The docs_* tables follow one repeated pattern: a topic root with a unique key plus a per-locale content row, imported from the beyou-arch-design repository.

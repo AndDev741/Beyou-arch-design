@@ -138,6 +138,7 @@ Vários caches em memória vivem fora do gerenciador, invisíveis ao dashboard d
 | Chaves públicas do Google | Verificação de ID token | Cacheadas internamente pela biblioteca do Google |
 | Chaves dos provedores federados | Verificação de ID token OIDC: o JWKS de cada emissor, mais a hora do último refetch | Caffeine, máx 32 emissores, 6 h após escrita. Um `kid` desconhecido busca de novo no máximo uma vez por minuto por emissor (`OidcIdTokenVerifier`) |
 | Contadores de streams ativos | Limita streams SSE simultâneos do agente por usuário | Mapa simples |
+| Access tokens do Google | As chamadas do assistente ao Google Agenda e ao Gmail para uma conta que conectou o Google | Mapa simples por instância no `GoogleConnectionService`, uma entrada por usuário. Trocado 60 segundos antes de o token vencer, e descartado ao desconectar, na exclusão da conta e quando o Google recusa a concessão |
 
 O cache de tentativas de login carrega um tradeoff documentado: é em memória de propósito para um deployment de host único, o que significa que um restart perdoa todos os contadores. O caminho de senha errada renova a janela, então um força-bruta persistente nunca envelhece para fora.
 

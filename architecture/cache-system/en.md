@@ -138,6 +138,7 @@ Several in-memory caches live outside the cache manager, invisible to the cache 
 | Google public keys | ID-token verification | Cached internally by Google's verifier library |
 | Federated provider keys | OIDC ID-token verification: each issuer's JWKS, plus the time of its last refetch | Caffeine, 32 issuers max, 6 h after write. An unknown `kid` refetches at most once a minute per issuer (`OidcIdTokenVerifier`) |
 | Active stream counters | Caps concurrent agent SSE streams per user | Plain map |
+| Google access tokens | The assistant's calls to Google Calendar and Gmail for an account that connected Google | Plain map per instance in `GoogleConnectionService`, one entry per user. Replaced 60 seconds before the token ends, and dropped on disconnect, on account deletion and when Google refuses the grant |
 
 The login-attempt cache carries a documented tradeoff: it is in-memory on purpose for a single-host deployment, which means a restart forgives all counters. The wrong-password path refreshes the window, so a persistent brute-forcer never ages out.
 

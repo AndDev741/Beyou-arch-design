@@ -30,8 +30,8 @@ paths:
         `studyCycles` with each cycle's week, topics, blocks, lap progress and closed
         laps, archived cycles included, and `studySessions` with the cycle and lap
         each one went into), `focus` (`cycles`, `microTasks`), `dailyBriefings` (the
-        generated lines for the days retention keeps), `engagementEmailsSent` and
-        `notIncluded`.
+        generated lines for the days retention keeps), `engagementEmailsSent`,
+        `connectedApps`, `assistantProposals`, `assistantOwnCheck` and `notIncluded`.
 
         `profile.reminders` is the calendar reminder settings: `emails`,
         `browserNotifications` and `defaultTime` (HH:mm). An account that never
@@ -80,11 +80,32 @@ paths:
         question asked about a book passage carries `passage` (`sourceId`,
         `sourceTitle`, `pageNumber`, `text`), null on every other message.
 
+        `connectedApps` lists the outside accounts connected to the assistant, one
+        Google account at most: `provider`, `account` (the Google address),
+        `googleCalendar` and `gmail` (the level of each app, OFF, READ or ACT),
+        `needsReconnect` and `connectedAt`. No mail and no Google Calendar event is
+        in the file because Beyou stores none.
+
+        `assistantProposals` is every proposal the approval queue still keeps,
+        oldest first, answered ones included: `id`, `kind`, `status`, `title`,
+        `detail` (the full text, an email's recipients and body included), `reason`,
+        `origin`, `createdAt`, `decidedAt` and `link`. An email the assistant
+        drafted in the person's name is theirs, so its text travels. A read of
+        the queue deletes closed proposals created more than 30 days ago, and the
+        file no longer has them after that.
+
+        `assistantOwnCheck` says where the assistant's own check stands: `enabled`,
+        `lastRunAt` and `mailLookedAtUntil`, the moment up to which it has looked
+        at new mail. The notes it wrote are under `agentChats`, in the
+        conversation it writes into.
+
         `notIncluded` names routine snapshots, the text read out of notebook
-        sources, the day-by-day XP ledger, the briefing's numbers (recomputed on
-        every open, never stored) and credentials. It does not name the stored
-        book files yet; they leave with the account, purged from disk after the
-        deletion commits.
+        sources, the stored book files, the day-by-day XP ledger, the briefing's
+        numbers (recomputed on every open, never stored) and credentials. The
+        credentials entry covers the password hash, refresh tokens, pending
+        verification, reset and account-deletion codes, and since the outside apps
+        the encrypted access Google gave Beyou for a connected account, with the
+        short-lived ticket of a connection in progress.
 
         Built in one read-only transaction at a flat number of queries however big
         the account is. On a synthetic year of heavy use it is about 2.5 MB and

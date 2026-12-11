@@ -11,7 +11,7 @@ Este é o mapa do sistema como ele roda em produção: cada superfície de clien
 |--------|-------------|
 | **Web app** | React 18, TypeScript, Vite, Redux Toolkit, Axios, react-hook-form + Zod, i18next (en/pt), Tailwind CSS 3. O caderno de estudos acrescenta o BlockNote sobre o Mantine 8 para o editor e o React Flow para o quadro de roadmap. O quadro de Ideias também é React Flow |
 | **App mobile** | React Native + Expo (Android primeiro), NativeWind, TypeScript. Divide os pacotes de estado, cliente de API e i18n com o web app pelo monorepo |
-| **Backend** | Spring Boot 4.1, Java 25 (virtual threads), Spring Security, JWT (auth0 java-jwt), Spring AOP, Spring AI para o chat do agente, as sugestões de onboarding, o texto do resumo do dia, a IA do caderno de estudos e o Segundo Cérebro (um único endpoint de LLM compatível com OpenAI), PDFBox e jsoup para as fontes do caderno |
+| **Backend** | Spring Boot 4.1, Java 25 (virtual threads), Spring Security, JWT (auth0 java-jwt), Spring AOP, Spring AI para o chat do agente, as sugestões de onboarding, o texto do resumo do dia, a IA do caderno de estudos, o Segundo Cérebro e a checagem própria do assistente em e-mail e agenda (um único endpoint de LLM compatível com OpenAI), PDFBox e jsoup para as fontes do caderno |
 | **Banco de dados** | PostgreSQL 17 em produção (um cluster CloudNativePG; os testes e as stacks locais rodam o 15), schema controlado pelo Flyway (o Hibernate valida, nunca escreve), chaves primárias UUID, cache Caffeine na frente das leituras quentes |
 | **Entrega** | GitHub Actions constrói a imagem do backend para o GHCR; o Flux (GitOps) faz o rollout dela num cluster k3s de um nó; o CI faz o deploy dos builds do web e da documentação no Cloudflare Workers Static Assets com o wrangler; Docker Compose para desenvolvimento local e e2e |
 | **Monitoramento** | kube-prometheus-stack (Prometheus, Grafana), Loki + Alloy, GlitchTip (compatível com Sentry) |
@@ -93,6 +93,7 @@ erDiagram
 - **Tarefa do calendário**: uma tarefa avulsa numa data, com horário opcional e um lembrete. Fica fora das rotinas, paga 10 XP fixos quando concluída e continua no próprio dia, feita ou não.
 - **Nota rápida**: um post-it no quadro de Ideias, uma caixa de entrada para ideias cruas. Até 500 caracteres, uma de seis cores, um lugar num quadro livre e uma ordem de empilhamento. O servidor posiciona a nota que chega sem lugar, cabem no máximo 200 no quadro ao mesmo tempo, e uma nota pode ser arquivada, e virar tarefa uma vez. Sem XP.
 - **Segundo Cérebro**: o que o Beyou entende de uma pessoa, numa página. Um perfil de até 20 linhas curtas que toda conversa do assistente lê, anotações com data sobre cada hábito, meta, rotina e categoria que a pessoa pode corrigir ou apagar, as perguntas que a página fez com as respostas, uma visão geral gerada com um veredito (no rumo, à deriva ou cedo para dizer) e seis chaves para os dados que ela pode ler. Cada semana fechada ganha uma revisão com os números dela ao lado da semana anterior e uma intenção para a semana seguinte. A página também lê oito semanas de histórico de rotina atrás de padrões e diz do que a pessoa está se afastando, as duas coisas calculadas a cada leitura e sem modelo. O desvio chega à pessoa também no diálogo da manhã, e por e-mail na conta que ligou essa opção. Nada da página chega ao provedor de IA até a pessoa pedir uma primeira visão geral, e a página consegue desligar o lado de IA de novo. Sem XP.
+- **Apps de fora**: uma conta do Google que a pessoa conecta ao assistente, com um nível para o Google Agenda e um nível para o Gmail (desligado, ler, ler e agir). O assistente lê eventos e e-mails a pedido. O que ele quer fazer fora do Beyou, um evento novo na agenda ou um e-mail, espera numa fila de aprovação pelo Aprovar ou Rejeitar da pessoa. Uma checagem diária opcional lê o e-mail novo e três dias de agenda e escreve um recado só quando alguma coisa merece. E-mails e eventos nunca são guardados.
 - **Feedback**: relatos de feedback dentro do app, entregues com screenshots opcionais e navegáveis por um admin.
 - **Caderno de estudos**: tudo é uma página, e o tópico é a página raiz. Uma página pode ter um quadro de roadmap cujos nós abrem outras páginas, flashcards num cronograma espaçado e fontes (PDF, link, texto) a partir das quais uma IA de estudo responde com citações. Um PDF enviado pelo app fica com o arquivo guardado e abre num leitor com marcações, busca e perguntas sobre um trecho. Os ciclos de estudo põem os tópicos numa fila de blocos de tempo e de objetivo, estudada volta após volta, alimentada pelos pomodoros nas páginas do tópico e pelas sessões lançadas à mão.
 
@@ -142,7 +143,7 @@ sequenceDiagram
 
 ## Camada de API
 
-38 controllers REST organizados por domínio, todos sob `/api/v1`:
+42 controllers REST organizados por domínio, todos sob `/api/v1`:
 
 | Grupo | Controllers | Caminhos base |
 |-------|-------------|---------------|
@@ -159,6 +160,7 @@ sequenceDiagram
 | **Resumo do Dia** | DailyBriefing | /daily-briefing |
 | **Usuário** | User, UserPhoto, UserExport | /user, /user/photo |
 | **IA** | AiAgent, Onboarding | /ai/agent, /onboarding |
+| **Apps de fora** | Connections, AgentApprovals, AgentHome | /connections, /agent/approvals, /agent/home, /agent/proactive |
 | **Feedback** | Feedback, FeedbackAdmin | /feedback, /feedback/admin |
 | **Notificações** | NotificationPreferences | /notification/preferences, /notification/unsubscribe |
 | **Docs** | Architecture, Blog, Api, Project, Search, Import | /docs/* |
