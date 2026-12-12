@@ -663,7 +663,7 @@ documento de segurança para a regra de resolução que essas linhas alimentam.
 |-------|------|-------|
 | id | UUID | |
 | userId | UUID | FK para users com ON DELETE CASCADE. Indexado junto com `status` e `createdAt` |
-| kind | ApprovalKind (varchar 30) | `GOOGLE_CALENDAR_EVENT`, `GMAIL_SEND`, `CALENDAR_TASK` ou, desde a V51, `BEFREE_ACTION` (uma chamada a uma ferramenta do beFree que altera os lançamentos), com um CHECK |
+| kind | ApprovalKind (varchar 30) | `GOOGLE_CALENDAR_EVENT`, `GMAIL_SEND`, `CALENDAR_TASK`, desde a V51 `BEFREE_ACTION` (uma chamada a uma ferramenta do beFree que altera os lançamentos) ou, desde a V52, `NOTION_ACTION` (uma chamada a uma ferramenta do Notion que altera o workspace), com um CHECK |
 | status | ApprovalStatus (varchar 12) | `PENDING`, `DONE`, `REJECTED`, `EXPIRED` ou `FAILED`, com um CHECK |
 | title | varchar 255 | A linha única do cartão |
 | detail | text | A ação inteira como JSON, com chaves que dependem do tipo. Os destinatários e o corpo de um e-mail estão aqui |
@@ -709,6 +709,24 @@ documento de segurança para a regra de resolução que essas linhas alimentam.
 - A viagem fica separada de `clientId`, então uma reconexão largada no meio deixa em paz a conexão que funciona.
 - Concluir uma viagem limpa as colunas `pending_*` com um único update condicional (`spendTrip`), e é isso que faz um state funcionar uma vez.
 - Nenhum lançamento é guardado em lugar nenhum. Desconectar revoga a permissão no beFree e apaga a linha.
+
+**NotionConnection** (tabela notion_connections, V52): a conexão com o Notion de uma conta de administrador, e a viagem que a cria. Tem o formato da BefreeConnection e uma coluna a mais.
+
+| Campo | Tipo | Observações |
+|-------|------|-------------|
+| userId | UUID | A chave primária, e a FK para users com ON DELETE CASCADE. Uma conexão por conta |
+| clientId | varchar 160, anulável | O cliente que este servidor registrou no Notion para a viagem que criou a conexão. O Notion pede esse id a cada renovação. Nulo enquanto a linha só guarda uma viagem inacabada |
+| level | ConnectionLevel (varchar 8) | `OFF`, `READ` ou `ACT`, com um CHECK. É o único limite do que o assistente pode fazer no workspace |
+| writeGranted | boolean, padrão false | Verdadeiro em toda conexão concluída, já que o Notion não tem permissão só de leitura. Mantido para as regras de nível lerem como as do beFree |
+| workspaceName | varchar 200, anulável | O workspace que a pessoa escolheu, com o nome que o Notion informou junto dos primeiros tokens. Aparece em Apps conectados |
+| refreshTokenEnc | text, anulável | O refresh token do Notion em AES-256-GCM (`TokenCipher`). Regravado a cada renovação, já que o Notion o troca toda vez |
+| needsReconnect | boolean, padrão false | O Notion recusou a permissão guardada. A linha fica para a página poder avisar |
+| pendingClientId / pendingStateHash / pendingVerifierEnc / pendingLevel / pendingExpiresAt | anuláveis | A viagem em andamento, como na BefreeConnection |
+| connectedAt | Instant, anulável | |
+| createdAt / updatedAt | Instant | |
+
+- Concluir uma viagem limpa as colunas `pending_*` com um único update condicional, e é isso que faz um state funcionar uma vez.
+- Nenhuma página, comentário ou linha de banco de dados do Notion é guardada em lugar nenhum. Desconectar revoga a permissão no Notion e apaga a linha.
 
 ## Entidades de auth e conta
 
@@ -928,6 +946,7 @@ flowchart LR
     agent_approvals
     agent_proactive
     befree_connections
+    notion_connections
   end
 
   subgraph auth["Auth"]
@@ -945,4 +964,4 @@ flowchart LR
   end
 ```
 
-Todas as chaves primárias são UUIDs, exceto a de xp_by_level, cuja chave é o próprio level, e a de second_brain_sources, que é o par usuário e fonte. A chave de agent_proactive é o id do próprio usuário, e a de befree_connections também. Os timestamps são definidos por callbacks de ciclo de vida do JPA. As tabelas docs_* seguem um padrão repetido: uma raiz de tópico com chave única mais uma linha de conteúdo por idioma, importadas do repositório beyou-arch-design.
+Todas as chaves primárias são UUIDs, exceto a de xp_by_level, cuja chave é o próprio level, e a de second_brain_sources, que é o par usuário e fonte. A chave de agent_proactive é o id do próprio usuário, e as de befree_connections e notion_connections também. Os timestamps são definidos por callbacks de ciclo de vida do JPA. As tabelas docs_* seguem um padrão repetido: uma raiz de tópico com chave única mais uma linha de conteúdo por idioma, importadas do repositório beyou-arch-design.

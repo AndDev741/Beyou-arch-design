@@ -10,9 +10,10 @@ info:
     and `/agent/home` with `/agent/proactive` keeps the assistant's own daily check. Every route
     needs a session and answers for the caller's account only.
 
-    **Google is the provider every account can connect, with one account per person.** Notion
-    and Spotify are outside this feature. An administrator's account can also connect beFree, a
-    finance ledger, through the four `/connections/befree` routes described further down. The server reaches Google with plain REST calls behind one interface,
+    **Google is the provider every account can connect, with one account per person.** Spotify
+    is outside this feature. An administrator's account can also connect beFree, a finance
+    ledger, and Notion, through the four `/connections/befree` and the four
+    `/connections/notion` routes described further down. The server reaches Google with plain REST calls behind one interface,
     `GoogleApi`. Google asks for its own MCP servers from February 2027, and they will arrive as
     a second implementation of that interface. Beyou's Google app is unverified, so Google lets
     at most 100 accounts connect until it has reviewed the app.
@@ -131,6 +132,29 @@ info:
     (beFree could not be reached and nothing was sent) and `BEFREE_REQUEST_FAILED` (beFree was
     reached and the call did not go through, or did not answer in time). Nothing from the
     ledger is stored.
+
+    **Notion is there for an administrator's account as well, for now.** It is reached through
+    the MCP server Notion hosts, which is its own OAuth 2.1 authorization server for public
+    clients with PKCE. `notion` in `GET /connections` is an object for an account with the
+    `ADMIN` role and null for everyone else, and for those accounts the four
+    `/connections/notion` routes answer 400 `CONNECTION_UNAVAILABLE`. A setting opens it to
+    every account once the owner decides to.
+
+    The two calls and the trip are beFree's, with three differences. The state starts with
+    `ntconn.w.`. Notion puts an `iss` parameter on the return address beside `code` and
+    `state`, the client passes it on, and a code whose issuer is not the Notion server this
+    backend talks to answers 400 `CONNECTION_OAUTH_FAILED` without being traded. And Notion's
+    consent screen has no reading-only choice: the person signs in and picks a workspace, so a
+    connected account always has `granted: [READ, ACT]` and the level kept in Beyou is the only
+    limit. Raising it needs no second trip. `workspace` is the name of the workspace the person
+    picked, as Notion gave it.
+
+    At `READ` the assistant is handed Notion's reading tools only. At `ACT` it can queue a
+    `NOTION_ACTION` proposal, one call to a Notion tool that changes the workspace, and Approve
+    is the only thing that sends it. Approving one while the level is `READ` leaves the card
+    `PENDING` with `CONNECTION_CONSENT_NEEDED`. Two keys belong to Notion alone:
+    `NOTION_UNREACHABLE` (nothing was sent) and `NOTION_REQUEST_FAILED` (Notion was reached and
+    the call did not go through, or did not answer in time). No page is stored in Beyou.
 
     **A server without a Google client still answers.** `available` is false when Google sign-in
     has no client id, client secret or web address configured, or when
@@ -418,6 +442,125 @@ paths:
 
         Changes already in the queue stay. Approving one afterwards answers 200 with the card
         still `PENDING` and `CONNECTION_NOT_CONNECTED` in `errorKey`.
+  /connections/notion/start:
+    post:
+      tags:
+      - connections-controller
+      operationId: startNotion
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NotionStartRequest'
+        required: true
+      responses:
+        '200':
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: '#/components/schemas/NotionStartResponse'
+        '400':
+          description: '`CONNECTION_UNAVAILABLE`: the caller is not shown Notion (no `ADMIN`
+            role, or the server has Notion switched off). `INVALID_REQUEST`: `level` is missing
+            or `OFF`. `NOTION_UNREACHABLE`: Notion could not be reached.
+            `CONNECTION_OAUTH_FAILED`: Notion refused to register this server.'
+      summary: Start connecting Notion
+      description: |
+        Registers this server as a public client at Notion when it has no fresh registration
+        to reuse, stores the trip on the caller's row and answers the address of Notion's
+        consent screen. The client sends the browser there.
+
+        `level` is what the assistant should be allowed once connected, and it is stored as
+        asked: Notion's screen offers no reading-only choice to lower it. A second `start`
+        replaces the trip in progress and leaves a working connection alone.
+  /connections/notion/complete:
+    post:
+      tags:
+      - connections-controller
+      operationId: completeNotion
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NotionCompleteRequest'
+        required: true
+      responses:
+        '200':
+          description: The whole Connected apps state, with `notion` connected.
+          content:
+            '*/*':
+              schema:
+                $ref: '#/components/schemas/ConnectionsDTO'
+        '400':
+          description: '`CONNECTION_UNAVAILABLE`: the caller is not shown Notion.
+            `CONNECTION_TICKET_INVALID`: the state is unknown, older than 15 minutes, already
+            used, or was started by another account. `CONNECTION_OAUTH_FAILED`: `iss` names an
+            issuer other than Notion, or Notion refused the code. `NOTION_UNREACHABLE`: Notion
+            could not be reached.'
+      summary: Finish connecting Notion
+      description: |
+        Takes the `code`, the `state` and the `iss` Notion put on the return address. The
+        state is looked up on the caller's own row and spent with one conditional update. A
+        code that says another issuer made it is refused at that point, and the spent state
+        cannot be tried again. Otherwise the code is traded for tokens with the PKCE verifier
+        kept at `start`, the refresh token is stored encrypted, and the workspace's name is
+        kept for the page and for the assistant.
+
+        Connecting again over a working connection revokes the earlier grant at Notion.
+  /connections/notion/level:
+    put:
+      tags:
+      - connections-controller
+      operationId: setNotionLevel
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SourceLevelRequest'
+        required: true
+      responses:
+        '200':
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: '#/components/schemas/ConnectionsDTO'
+        '400':
+          description: '`CONNECTION_UNAVAILABLE`: the caller is not shown Notion.
+            `CONNECTION_NOT_CONNECTED`: Notion is not connected. `INVALID_REQUEST`: no `level`
+            in the body.'
+        '409':
+          description: '`CONNECTION_CONSENT_NEEDED`: the connection is marked `needsReconnect`
+            and the level asked for is not `OFF`. Nothing changed. Call `start` to connect
+            again.'
+      summary: Change how far the assistant may go in Notion
+      description: |
+        Sets the level. Any of the three is accepted on a working connection, since Notion
+        granted reading and changing together. `OFF` keeps the connection, so raising it back
+        needs no trip. `DELETE /connections/notion` is the route that removes it.
+  /connections/notion:
+    delete:
+      tags:
+      - connections-controller
+      operationId: disconnectNotion
+      responses:
+        '200':
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: '#/components/schemas/ConnectionsDTO'
+        '400':
+          description: '`CONNECTION_UNAVAILABLE`: the caller is not shown Notion.'
+      summary: Disconnect Notion
+      description: |
+        Asks Notion to revoke the grant, deletes the row with its encrypted token and drops
+        the access token held in memory. A Notion that does not answer the revocation does not
+        stop the rest. Calling it with nothing connected answers the same 200.
+
+        Changes already in the queue stay. Approving one afterwards answers 200 with the card
+        still `PENDING` and `CONNECTION_NOT_CONNECTED` in `errorKey`.
   /agent/approvals:
     get:
       tags:
@@ -480,6 +623,12 @@ paths:
         stays `PENDING` with `BEFREE_UNREACHABLE`, since nothing was sent. A call that beFree
         refused, or that did not answer in time, ends `FAILED` with `BEFREE_REQUEST_FAILED`:
         the change may have gone through, so the person checks in beFree before asking again.
+
+        A `NOTION_ACTION` calls the stored Notion tool with the stored arguments and needs
+        Notion at `ACT`; approved at `READ` the card stays `PENDING` with
+        `CONNECTION_CONSENT_NEEDED`. It ends `DONE`, with a `link` to the page when Notion's
+        answer named one at `notion.so` or `notion.com`. `NOTION_UNREACHABLE` leaves the card `PENDING`, and a
+        refusal or a timeout ends it `FAILED` with `NOTION_REQUEST_FAILED`.
 
         By kind: `GOOGLE_CALENDAR_EVENT` inserts an event on the primary Google calendar and
         needs Google Calendar at `ACT`. `GMAIL_SEND` sends one plain-text email from the
@@ -714,6 +863,82 @@ components:
           description: beFree for an account that is shown it, connected or not. Null for
             every account without the `ADMIN` role and on a server with no beFree address. The
             clients draw nothing for null.
+        notion:
+          oneOf:
+          - $ref: '#/components/schemas/Notion'
+          - type: 'null'
+          description: Notion for an account that is shown it, connected or not. Null for
+            every account without the `ADMIN` role while Notion is kept to administrators,
+            and on a server with Notion switched off. The clients draw nothing for null.
+    Notion:
+      type: object
+      properties:
+        connected:
+          type: boolean
+          description: A Notion grant is stored for the caller. It stays true while the
+            connection is marked `needsReconnect`.
+        workspace:
+          type:
+          - string
+          - 'null'
+          maxLength: 200
+          description: The name of the workspace picked on Notion's screen, as Notion gave it.
+            Null while nothing is connected and when Notion gave no name.
+        needsReconnect:
+          type: boolean
+          description: Notion refused the stored grant. The assistant treats Notion as `OFF`
+            until the person goes through `start` and `complete` again.
+        level:
+          $ref: '#/components/schemas/ConnectionLevel'
+          description: What the person chose. `OFF` while nothing is connected.
+        granted:
+          type: array
+          description: Empty while nothing is connected, `[READ, ACT]` otherwise. Notion's
+            screen has no reading-only choice.
+          items:
+            $ref: '#/components/schemas/ConnectionLevel'
+        connectedAt:
+          type:
+          - string
+          - 'null'
+          format: date-time
+    NotionStartRequest:
+      type: object
+      required:
+      - level
+      properties:
+        level:
+          $ref: '#/components/schemas/ConnectionLevel'
+          description: '`READ` or `ACT`. `OFF` answers 400.'
+    NotionStartResponse:
+      type: object
+      properties:
+        authUrl:
+          type: string
+          description: The address of Notion's consent screen, with the client id, the return
+            address, the resource, the PKCE challenge and the state in its query.
+    NotionCompleteRequest:
+      type: object
+      required:
+      - code
+      - state
+      properties:
+        code:
+          type: string
+          maxLength: 2048
+          description: The `code` query parameter Notion put on the return address.
+        state:
+          type: string
+          maxLength: 200
+          description: The `state` query parameter from the same address, starting with
+            `ntconn.w.`.
+        iss:
+          type:
+          - string
+          - 'null'
+          maxLength: 300
+          description: The `iss` query parameter from the same address, passed on untouched.
+            Left out or null when the return carried none.
     Befree:
       type: object
       properties:
@@ -812,6 +1037,7 @@ components:
       - GMAIL_SEND
       - CALENDAR_TASK
       - BEFREE_ACTION
+      - NOTION_ACTION
       description: |
         What a proposal does once approved.
 
@@ -821,6 +1047,8 @@ components:
           these.
         - BEFREE_ACTION: one call to a beFree tool that changes the ledger. Only an
           administrator's account with beFree at `ACT` can have one.
+        - NOTION_ACTION: one call to a Notion tool that changes the workspace (a new page, an
+          edit, a comment). Only an account with Notion at `ACT` can have one.
     ApprovalStatus:
       type: string
       enum:
@@ -890,6 +1118,9 @@ components:
             - BEFREE_ACTION: `tool` (the beFree tool's name), `toolTitle` (its title, for the
               card), `summary` (the same line as `title`) and `arguments` (an object with
               whatever that tool takes, 4000 characters of JSON at most).
+            - NOTION_ACTION: the same four keys for a Notion tool. `arguments` nests (a page
+              to create sits in `pages[0].properties`) and holds 8000 characters of JSON at
+              most.
         reason:
           type:
           - string
@@ -904,8 +1135,8 @@ components:
           type: string
           format: date-time
           description: The moment after which the proposal expires unanswered. An event's
-            start, seven days after an email or a beFree change was proposed, or the end of a
-            task's day.
+            start, seven days after an email, a beFree change or a Notion change was proposed,
+            or the end of a task's day.
         decidedAt:
           type:
           - string
@@ -924,8 +1155,10 @@ components:
           type:
           - string
           - 'null'
-          description: Once `DONE`, where the result opens. The Google event's page, or a path
-            inside Beyou for a task. Null for mail and for a beFree change.
+          description: Once `DONE`, where the result opens. The Google event's page, a path
+            inside Beyou for a task, or the page at Notion that a Notion change made or
+            edited. Null for mail, for a beFree change, and for a Notion change whose answer
+            named no page.
     ProactiveRequest:
       type: object
       required:

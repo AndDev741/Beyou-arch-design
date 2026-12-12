@@ -665,7 +665,7 @@ resolution rule these rows feed.
 |-------|------|-------|
 | id | UUID | |
 | userId | UUID | FK to users with ON DELETE CASCADE. Indexed together with `status` and `createdAt` |
-| kind | ApprovalKind (varchar 30) | `GOOGLE_CALENDAR_EVENT`, `GMAIL_SEND`, `CALENDAR_TASK` or, since V51, `BEFREE_ACTION` (one call to a beFree tool that changes the ledger), with a CHECK |
+| kind | ApprovalKind (varchar 30) | `GOOGLE_CALENDAR_EVENT`, `GMAIL_SEND`, `CALENDAR_TASK`, since V51 `BEFREE_ACTION` (one call to a beFree tool that changes the ledger) or, since V52, `NOTION_ACTION` (one call to a Notion tool that changes the workspace), with a CHECK |
 | status | ApprovalStatus (varchar 12) | `PENDING`, `DONE`, `REJECTED`, `EXPIRED` or `FAILED`, with a CHECK |
 | title | varchar 255 | The card's one line |
 | detail | text | The whole action as JSON, with keys that depend on the kind. An email's recipients and body are in it |
@@ -711,6 +711,24 @@ resolution rule these rows feed.
 - The trip lives apart from `clientId`, so a reconnect given up half way leaves the working connection alone.
 - Completing a trip clears the `pending_*` columns with one conditional update (`spendTrip`), which is what makes a state work once.
 - No ledger entry is stored anywhere. Disconnecting revokes the grant at beFree and deletes the row.
+
+**NotionConnection** (table notion_connections, V52): the Notion connection of one administrator's account, and the trip that makes it. It has the shape of BefreeConnection and one column more.
+
+| Field | Type | Notes |
+|-------|------|-------|
+| userId | UUID | The primary key, and the FK to users with ON DELETE CASCADE. One connection per account |
+| clientId | varchar 160, nullable | The client this server registered at Notion for the trip that made the connection. Notion asks for it with every renewal. Null while the row only holds an unfinished trip |
+| level | ConnectionLevel (varchar 8) | `OFF`, `READ` or `ACT`, with a CHECK. It is the only limit on what the assistant may do in the workspace |
+| writeGranted | boolean, default false | True for every finished connection, since Notion has no reading-only grant. Kept so the level rules read like beFree's |
+| workspaceName | varchar 200, nullable | The workspace the person picked, as Notion named it with the first tokens. Shown in Connected apps |
+| refreshTokenEnc | text, nullable | Notion's refresh token under AES-256-GCM (`TokenCipher`). Rewritten at every renewal, since Notion replaces it each time |
+| needsReconnect | boolean, default false | Notion refused the stored grant. The row stays so the page can say so |
+| pendingClientId / pendingStateHash / pendingVerifierEnc / pendingLevel / pendingExpiresAt | nullable | The trip in progress, as in BefreeConnection |
+| connectedAt | Instant, nullable | |
+| createdAt / updatedAt | Instant | |
+
+- Completing a trip clears the `pending_*` columns with one conditional update, which is what makes a state work once.
+- No page, comment or database row of Notion is stored anywhere. Disconnecting revokes the grant at Notion and deletes the row.
 
 ## Auth and account entities
 
@@ -930,6 +948,7 @@ flowchart LR
     agent_approvals
     agent_proactive
     befree_connections
+    notion_connections
   end
 
   subgraph auth["Auth"]
@@ -947,4 +966,4 @@ flowchart LR
   end
 ```
 
-All primary keys are UUIDs except xp_by_level, whose key is the level itself, and second_brain_sources, which is keyed by the user and the source. The key of agent_proactive is the user's own id, and so is the key of befree_connections. Timestamps are set via JPA lifecycle callbacks. The docs_* tables follow one repeated pattern: a topic root with a unique key plus a per-locale content row, imported from the beyou-arch-design repository.
+All primary keys are UUIDs except xp_by_level, whose key is the level itself, and second_brain_sources, which is keyed by the user and the source. The key of agent_proactive is the user's own id, and so are the keys of befree_connections and notion_connections. Timestamps are set via JPA lifecycle callbacks. The docs_* tables follow one repeated pattern: a topic root with a unique key plus a per-locale content row, imported from the beyou-arch-design repository.
