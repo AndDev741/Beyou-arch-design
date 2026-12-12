@@ -945,4 +945,4 @@ flowchart LR
   end
 ```
 
-Todas as chaves primárias são UUIDs, exceto a de xp_by_level, cuja chave é o próprio level, e a de second_brain_sources, que é o par usuário e fonte. A chave de agent_proactive é o id do próprio usuário. Os timestamps são definidos por callbacks de ciclo de vida do JPA. As tabelas docs_* seguem um padrão repetido: uma raiz de tópico com chave única mais uma linha de conteúdo por idioma, importadas do repositório beyou-arch-design.
+Todas as chaves primárias são UUIDs, exceto a de xp_by_level, cuja chave é o próprio level, e a de second_brain_sources, que é o par usuário e fonte. A chave de agent_proactive é o id do próprio usuário, e a de befree_connections também. Os timestamps são definidos por callbacks de ciclo de vida do JPA. As tabelas docs_* seguem um padrão repetido: uma raiz de tópico com chave única mais uma linha de conteúdo por idioma, importadas do repositório beyou-arch-design.
