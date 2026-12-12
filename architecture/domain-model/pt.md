@@ -674,6 +674,7 @@ documento de segurança para a regra de resolução que essas linhas alimentam.
 | decidedAt | Instant, anulável | Preenchido pela reserva de um Aprovar e por um Rejeitar. Uma reserva solta o devolve a null |
 | errorKey | varchar 60, anulável | Por que uma proposta `FAILED` falhou, ou por que o último Aprovar de uma `PENDING` não conseguiu rodar |
 | link | varchar 1000, anulável | Onde o resultado abre depois de `DONE` |
+| pushSentAt | Instant, anulável (V53) | Quando um celular foi avisado de que esta proposta espera. Gravado por um update condicional antes do envio da notificação, então uma proposta é anunciada uma vez |
 
 - No máximo 20 propostas ficam `PENDING` por conta (`AgentApproval.MAX_PENDING`), regra que o `ApprovalService` aplica.
 - Toda mudança de status é um update condicional no repositório (`claim`, `release`, `finish`, `reject`, `expire`, `failStuck`) que confere o estado esperado, então de dois pedidos só um muda a linha.
@@ -727,6 +728,21 @@ documento de segurança para a regra de resolução que essas linhas alimentam.
 
 - Concluir uma viagem limpa as colunas `pending_*` com um único update condicional, e é isso que faz um state funcionar uma vez.
 - Nenhuma página, comentário ou linha de banco de dados do Notion é guardada em lugar nenhum. Desconectar revoga a permissão no Notion e apaga a linha.
+
+**PushDevice** (tabela push_devices, V53): um celular que pediu para ser avisado quando o assistente deixou um recado ou quando algo espera resposta. A linha é a chave, e não existe coluna de preferência ao lado dela.
+
+| Campo | Tipo | Notas |
+|-------|------|-------|
+| id | UUID | |
+| userId | UUID | FK para users com ON DELETE CASCADE. Indexado junto com `lastSeenAt` |
+| token | text, único | O token de registro que o Firebase Cloud Messaging deu à instalação, de 1 a 4.096 caracteres por um CHECK. Nenhuma rota o devolve e ele nunca é exportado |
+| platform | varchar 8 | `ANDROID` ou `IOS`, com um CHECK. Hoje só o Android registra |
+| createdAt | Instant | |
+| lastSeenAt | Instant | Atualizado toda vez que o celular manda o token de novo, o que ele faz a cada abertura |
+
+- Um token pertence a uma conta por vez. Registrar é um upsert em `token`, então o mesmo celular em outra conta leva a linha junto.
+- No máximo cinco celulares por conta (`PushDevice.MAX_PER_ACCOUNT`). Registrar um sexto remove o que foi visto há mais tempo.
+- Uma linha é apagada quando o celular pede (`forget`) e quando o Firebase responde que o token não está mais registrado.
 
 ## Entidades de auth e conta
 
@@ -835,6 +851,7 @@ Entender os cascades importa acima de tudo na exclusão de conta, que depende de
 | User (nível de banco) | Linhas de FocusCycle, FocusMicroTask, FederatedIdentity, MoodEntry, CalendarTask, QuickNote, NotificationPreferences, NotificationSend | ON DELETE CASCADE | Por conta da FK do banco |
 | User (nível de banco) | Linhas de SecondBrainSourceSetting, SecondBrainFact, SecondBrainQuestion, SecondBrainInsight, SecondBrainNote, SecondBrainWeeklyReview | ON DELETE CASCADE | Por conta da FK do banco. As chaves, o perfil, as perguntas com as respostas, a visão geral, as anotações e as revisões da semana vão embora com a conta |
 | User (nível de banco) | Linhas de ConnectedAccount, ConnectionTicket, AgentApproval, AgentProactive | ON DELETE CASCADE | Por conta da FK do banco. A concessão também é revogada no Google depois que a exclusão faz commit |
+| User (nível de banco) | Linhas de PushDevice | ON DELETE CASCADE | Por conta da FK do banco. Os celulares de uma conta apagada não são avisados de mais nada |
 | Chat (sem FK) | AgentApproval.chat_id, AgentProactive.updates_chat_id | Nenhum | Apagar uma conversa deixa na fila as propostas que ela enfileirou, e a checagem própria abre uma conversa nova no próximo recado |
 | Habit, Goal, DiaryRoutine, Category (nível de serviço) | Linhas de SecondBrainNote sobre eles | Movidas, nunca apagadas | `SecondBrainHooks` na própria transação da exclusão. Não há FK, porque o assunto de uma anotação pode estar em quatro tabelas. Um hábito ou uma meta passa as anotações para a primeira categoria por nome; uma rotina, uma categoria, ou um hábito ou meta sem categoria as deixa LOOSE. Uma pergunta NEW_THING sobre a coisa, aberta ou em espera, é apagada, e uma pergunta DRIFT aberta também |
 | Task (nível de banco) | QuickNote.converted_task_id | ON DELETE SET NULL | A nota arquivada fica e deixa de apontar para a tarefa. Apagar uma tarefa nunca é barrado pelo post-it de onde ela veio |
@@ -947,6 +964,7 @@ flowchart LR
     agent_proactive
     befree_connections
     notion_connections
+    push_devices
   end
 
   subgraph auth["Auth"]

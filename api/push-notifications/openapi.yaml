@@ -1,0 +1,146 @@
+openapi: 3.1.0
+info:
+  title: Push notifications
+  version: v0
+servers:
+- url: http://localhost:8099/api/v1
+  description: Generated server url
+paths:
+  /notification/push:
+    get:
+      tags:
+      - push-controller
+      summary: Ask whether this server can send notifications to a phone
+      description: >-
+        Authenticated. Answers `available: true` when the server holds a Firebase
+        service account (`FCM_SERVICE_ACCOUNT_JSON`) and `false` when it does not. A
+        phone asks before it shows its switch, so a person is never offered
+        notifications that cannot arrive.
+
+
+        There is nothing else to read here. Whether notifications are on is a fact
+        about one phone, and the account may have several, so the phone remembers its
+        own answer and the server only keeps the tokens it was handed.
+      operationId: pushStatus
+      responses:
+        "200":
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: '#/components/schemas/PushStatusDTO'
+  /notification/push/device:
+    put:
+      tags:
+      - push-controller
+      summary: Register this phone for the signed-in account
+      description: >-
+        Authenticated. The body carries the token Firebase Cloud Messaging gave this
+        install of the app, and the platform. The stored row is the whole switch:
+        there is no preference beside it.
+
+
+        The phone sends this on every start while its notifications are on. A repeat
+        only moves `lastSeenAt`, and that date decides which phone goes when an account
+        registers a sixth: five are kept, and the one seen longest ago is removed.
+
+
+        A token belongs to one account at a time. The same token registered by another
+        account moves to that account, which is what happens when somebody signs out
+        and a second person signs in on the same phone.
+
+
+        What a registered phone is told: that the assistant's own morning check left a
+        note, and that something has been waiting for an answer in the approval queue
+        (after 15 minutes, once per proposal, and at most every three hours). The text
+        is a fixed sentence with a count. It never carries a subject line, a sender or
+        what a proposal says, because a notification is shown on a locked screen and
+        travels through Firebase.
+      operationId: registerDevice
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PushDeviceRequest'
+      responses:
+        "204":
+          description: Stored, or already there and marked as seen now.
+        "400":
+          description: >-
+            `INVALID_REQUEST`: the token is empty, longer than 4,096 characters or holds
+            a space or a control character, or the platform is missing.
+  /notification/push/device/forget:
+    post:
+      tags:
+      - push-controller
+      summary: Take this phone off the signed-in account
+      description: >-
+        Authenticated. Called when a person switches notifications off on a phone, and
+        when they sign out of it. Only a row that belongs to the caller is deleted, so
+        one account cannot take another account's phone away, and a token the server
+        never held is not an error.
+
+
+        A POST with the token in the body, and no DELETE with it in the path: a token
+        is a capability to notify a phone and should not travel where a URL travels.
+        A phone that could not reach this route (offline, or the session already gone)
+        deletes its token at Firebase instead, and the server removes the row the first
+        time Firebase reports that token as unregistered.
+      operationId: forgetDevice
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PushForgetRequest'
+      responses:
+        "204":
+          description: The row is gone, or was never there.
+        "400":
+          description: '`INVALID_REQUEST`: the token is empty or cannot be one.'
+components:
+  schemas:
+    PushStatusDTO:
+      type: object
+      properties:
+        available:
+          type: boolean
+          description: >-
+            Whether the server holds what it needs to send. False on a server with no
+            Firebase service account, where registering a phone would change nothing
+            a person can see.
+      required:
+      - available
+    PushDeviceRequest:
+      type: object
+      properties:
+        token:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          description: >-
+            The registration token Firebase Cloud Messaging gave this install. Stored as
+            it is, unique across accounts, and never returned by any route, the data
+            export included.
+        platform:
+          type: string
+          enum:
+          - ANDROID
+          - IOS
+          description: >-
+            The phone family. Only Android registers today: the iOS build carries no
+            push entitlement yet.
+      required:
+      - token
+      - platform
+    PushForgetRequest:
+      type: object
+      properties:
+        token:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          description: The token this phone registered.
+      required:
+      - token

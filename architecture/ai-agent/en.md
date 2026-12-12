@@ -219,6 +219,25 @@ The model answers with `quiet`, a `message` and `proposals`, and the code decide
 
 The note lands in a conversation named "Assistant updates" ("Novidades do assistente" for an account in Portuguese), with each proposal as a tool segment that carries `approvalId` and the `approvals` domain. The same text goes into that conversation's chat memory, so a reply typed there has the note in front of it. A conversation the person deleted is replaced by a new one. The run then stores `last_run_at`, moves `mail_seen_until` when the mailbox was read, and sets `unread`. A failed model call answers `UNAVAILABLE` and leaves the mail mark where it was, so the next run reads that mail again. Nothing is pushed to a device. The clients read `GET /agent/home` and show the note when the person arrives.
 
+### Telling the phone
+
+Two things the assistant does happen while nobody is looking at Beyou: the own check writes a note, and a proposal queued in a conversation waits for a yes. A phone can be told about both. Nothing else in Beyou sends a push notification.
+
+A phone that wants them hands over the token Firebase Cloud Messaging gave its install (`PUT /notification/push/device`), and the row in `push_devices` is the switch. There is no preference column, because "on" belongs to one phone and an account may have several. Five are kept per account, and the one seen longest ago leaves first. A token is unique across accounts, so the same phone under another account moves the row. The phone sends its token again on every start and takes it back when the person switches off or signs out (`POST /notification/push/device/forget`).
+
+`PushService` has two callers:
+
+- `AgentPassService` calls `noteWritten` after a scheduled run wrote a note. A run the person started with "Run now" notifies nobody, since the result is already in front of them.
+- `PushReminderScheduler` runs at minute 2 and every tenth minute after it and calls `remind`. An account is told that something waits once a proposal has been `PENDING` for 15 minutes (`push.reminder.after-minutes`), once per proposal, and at most every three hours (`push.reminder.cool-down-minutes`). The proposals a note brought count as told with the note.
+
+`agent_approvals.push_sent_at` is the mark, and a conditional update sets it before anything is sent. Two replicas running in the same minute therefore send one notification. A send that failed is not tried again, because a reminder that arrives after the person answered is worse than one that never came.
+
+The words are fixed sentences with a count, in English or Portuguese by the account's language (`PushText`), such as "The assistant left you a note, and 2 things are waiting for your OK." A notification is shown on a locked screen and travels through Firebase, so it never carries a subject line, a sender or a proposal's title. Its data holds a `kind`: `ASSISTANT_NOTE` with the conversation's id, or `APPROVALS_WAITING`. The app reads it on a tap and opens the assistant's sheet on that conversation or on the queue.
+
+`PushSender` is the port. `FcmPushSender` is hand-written over the JDK's HTTP client, like the MCP client. It signs an RS256 JWT with the service account's key, trades it at Google's token endpoint for an access token kept in memory until five minutes before it ends, and posts to the HTTP v1 `messages:send` route. A 404, `UNREGISTERED`, `SENDER_ID_MISMATCH` or a token Firebase cannot parse deletes the row, and every other refusal keeps it. No token, key or message text is logged. The service account arrives as `FCM_SERVICE_ACCOUNT_JSON`, as the JSON itself or its Base64. Without it the server sends nothing, `GET /notification/push` answers `available: false` and the phone draws no switch. `push.fake=true` swaps in `FakePushSender` for the tests and the Playwright stack, and `FakePushProdGuard` stops a prod boot with it. No test reaches the real Firebase: `FcmPushSenderTest` plays Google with a local server.
+
+On the phone, only an Android build compiled with Firebase's `google-services.json` can receive anything. `app.config.ts` sets `extra.pushBuilt` when that file is present, which is how the app knows which build it is, and a build without it draws no switch and asks Firebase for nothing. The switch sits under Connected apps once something is connected, and in the notification settings. The permission sheet appears only from the person's tap on the switch. Signing out forgets the token at the server and deletes it at Firebase, and a phone that was offline for both keeps the token aside and deletes it at the next start. iOS registers nothing yet.
+
 ### beFree, a ledger behind MCP, for an administrator
 
 beFree is the owner's finance ledger, a separate app with its own sign-in. It publishes its tools over MCP at `/mcp` and is its own OAuth 2.1 authorization server: a client registers itself, the person allows it on beFree's screen for reading, or for reading and changing, and PKCE ties the code to the client that asked. There is no client secret.
