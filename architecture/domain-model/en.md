@@ -665,7 +665,7 @@ resolution rule these rows feed.
 |-------|------|-------|
 | id | UUID | |
 | userId | UUID | FK to users with ON DELETE CASCADE. Indexed together with `status` and `createdAt` |
-| kind | ApprovalKind (varchar 30) | `GOOGLE_CALENDAR_EVENT`, `GMAIL_SEND` or `CALENDAR_TASK`, with a CHECK |
+| kind | ApprovalKind (varchar 30) | `GOOGLE_CALENDAR_EVENT`, `GMAIL_SEND`, `CALENDAR_TASK` or, since V51, `BEFREE_ACTION` (one call to a beFree tool that changes the ledger), with a CHECK |
 | status | ApprovalStatus (varchar 12) | `PENDING`, `DONE`, `REJECTED`, `EXPIRED` or `FAILED`, with a CHECK |
 | title | varchar 255 | The card's one line |
 | detail | text | The whole action as JSON, with keys that depend on the kind. An email's recipients and body are in it |
@@ -693,6 +693,24 @@ resolution rule these rows feed.
 | updatesChatId | UUID, nullable | The conversation the check writes into. No FK: a deleted conversation is replaced at the next note |
 | unread | boolean, default false | A note was written since the person last looked |
 | createdAt / updatedAt | Instant | |
+
+**BefreeConnection** (table befree_connections, V51): the beFree connection of one administrator's account, and the trip that makes it.
+
+| Field | Type | Notes |
+|-------|------|-------|
+| userId | UUID | The primary key, and the FK to users with ON DELETE CASCADE. One connection per account |
+| clientId | varchar 160, nullable | The client this server registered at beFree for the trip that made the connection. beFree asks for it with every renewal. Null while the row only holds an unfinished trip |
+| level | ConnectionLevel (varchar 8) | `OFF`, `READ` or `ACT`, with a CHECK. Never above what `writeGranted` allows |
+| writeGranted | boolean, default false | What the person allowed on beFree's own screen. `ACT` needs it |
+| refreshTokenEnc | text, nullable | beFree's refresh token under AES-256-GCM (`TokenCipher`). Rewritten at every renewal, since beFree replaces it each time |
+| needsReconnect | boolean, default false | beFree refused the stored grant. The row stays so the page can say so |
+| pendingClientId / pendingStateHash / pendingVerifierEnc / pendingLevel / pendingExpiresAt | nullable | The trip in progress: the client registered for it, the SHA-256 of the OAuth state, the PKCE verifier (encrypted), the level asked for (`READ` or `ACT`) and the moment the trip stops being accepted, 15 minutes after the start |
+| connectedAt | Instant, nullable | |
+| createdAt / updatedAt | Instant | |
+
+- The trip lives apart from `clientId`, so a reconnect given up half way leaves the working connection alone.
+- Completing a trip clears the `pending_*` columns with one conditional update (`spendTrip`), which is what makes a state work once.
+- No ledger entry is stored anywhere. Disconnecting revokes the grant at beFree and deletes the row.
 
 ## Auth and account entities
 
@@ -911,6 +929,7 @@ flowchart LR
     connection_tickets
     agent_approvals
     agent_proactive
+    befree_connections
   end
 
   subgraph auth["Auth"]
@@ -928,4 +947,4 @@ flowchart LR
   end
 ```
 
-All primary keys are UUIDs except xp_by_level, whose key is the level itself, and second_brain_sources, which is keyed by the user and the source. The key of agent_proactive is the user's own id. Timestamps are set via JPA lifecycle callbacks. The docs_* tables follow one repeated pattern: a topic root with a unique key plus a per-locale content row, imported from the beyou-arch-design repository.
+All primary keys are UUIDs except xp_by_level, whose key is the level itself, and second_brain_sources, which is keyed by the user and the source. The key of agent_proactive is the user's own id, and so is the key of befree_connections. Timestamps are set via JPA lifecycle callbacks. The docs_* tables follow one repeated pattern: a topic root with a unique key plus a per-locale content row, imported from the beyou-arch-design repository.

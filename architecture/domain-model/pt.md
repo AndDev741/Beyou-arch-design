@@ -663,7 +663,7 @@ documento de segurança para a regra de resolução que essas linhas alimentam.
 |-------|------|-------|
 | id | UUID | |
 | userId | UUID | FK para users com ON DELETE CASCADE. Indexado junto com `status` e `createdAt` |
-| kind | ApprovalKind (varchar 30) | `GOOGLE_CALENDAR_EVENT`, `GMAIL_SEND` ou `CALENDAR_TASK`, com um CHECK |
+| kind | ApprovalKind (varchar 30) | `GOOGLE_CALENDAR_EVENT`, `GMAIL_SEND`, `CALENDAR_TASK` ou, desde a V51, `BEFREE_ACTION` (uma chamada a uma ferramenta do beFree que altera os lançamentos), com um CHECK |
 | status | ApprovalStatus (varchar 12) | `PENDING`, `DONE`, `REJECTED`, `EXPIRED` ou `FAILED`, com um CHECK |
 | title | varchar 255 | A linha única do cartão |
 | detail | text | A ação inteira como JSON, com chaves que dependem do tipo. Os destinatários e o corpo de um e-mail estão aqui |
@@ -691,6 +691,24 @@ documento de segurança para a regra de resolução que essas linhas alimentam.
 | updatesChatId | UUID, anulável | A conversa em que a checagem escreve. Sem FK: uma conversa apagada é substituída no próximo recado |
 | unread | boolean, padrão false | Um recado foi escrito desde a última vez que a pessoa olhou |
 | createdAt / updatedAt | Instant | |
+
+**BefreeConnection** (tabela befree_connections, V51): a conexão com o beFree de uma conta de administrador, e a viagem que a cria.
+
+| Campo | Tipo | Observações |
+|-------|------|-------------|
+| userId | UUID | A chave primária, e a FK para users com ON DELETE CASCADE. Uma conexão por conta |
+| clientId | varchar 160, anulável | O cliente que este servidor registrou no beFree para a viagem que criou a conexão. O beFree pede esse id a cada renovação. Nulo enquanto a linha só guarda uma viagem inacabada |
+| level | ConnectionLevel (varchar 8) | `OFF`, `READ` ou `ACT`, com um CHECK. Nunca acima do que `writeGranted` permite |
+| writeGranted | boolean, padrão false | O que a pessoa liberou na tela do próprio beFree. `ACT` depende dele |
+| refreshTokenEnc | text, anulável | O refresh token do beFree em AES-256-GCM (`TokenCipher`). Regravado a cada renovação, já que o beFree o troca toda vez |
+| needsReconnect | boolean, padrão false | O beFree recusou a permissão guardada. A linha fica para a página poder avisar |
+| pendingClientId / pendingStateHash / pendingVerifierEnc / pendingLevel / pendingExpiresAt | anuláveis | A viagem em andamento: o cliente registrado para ela, o SHA-256 do state do OAuth, o verificador PKCE (cifrado), o nível pedido (`READ` ou `ACT`) e o momento em que a viagem deixa de ser aceita, 15 minutos depois do início |
+| connectedAt | Instant, anulável | |
+| createdAt / updatedAt | Instant | |
+
+- A viagem fica separada de `clientId`, então uma reconexão largada no meio deixa em paz a conexão que funciona.
+- Concluir uma viagem limpa as colunas `pending_*` com um único update condicional (`spendTrip`), e é isso que faz um state funcionar uma vez.
+- Nenhum lançamento é guardado em lugar nenhum. Desconectar revoga a permissão no beFree e apaga a linha.
 
 ## Entidades de auth e conta
 
@@ -909,6 +927,7 @@ flowchart LR
     connection_tickets
     agent_approvals
     agent_proactive
+    befree_connections
   end
 
   subgraph auth["Auth"]

@@ -10,8 +10,9 @@ info:
     and `/agent/home` with `/agent/proactive` keeps the assistant's own daily check. Every route
     needs a session and answers for the caller's account only.
 
-    **Google is the only provider, with one account per person.** Notion and Spotify are outside
-    this feature. The server reaches Google with plain REST calls behind one interface,
+    **Google is the provider every account can connect, with one account per person.** Notion
+    and Spotify are outside this feature. An administrator's account can also connect beFree, a
+    finance ledger, through the four `/connections/befree` routes described further down. The server reaches Google with plain REST calls behind one interface,
     `GoogleApi`. Google asks for its own MCP servers from February 2027, and they will arrive as
     a second implementation of that interface. Beyou's Google app is unverified, so Google lets
     at most 100 accounts connect until it has reviewed the app.
@@ -105,6 +106,31 @@ info:
     **Rate limits.** `POST /agent/proactive/run` has a bucket of its own, `agent-pass`, with 30
     calls per user per hour, because each call can end in a model call. Every other route here
     falls under the general `read` tier for a GET and the `write` tier for the rest.
+
+    **beFree is there for an administrator's account only.** beFree is the owner's finance
+    ledger, a separate app that publishes its tools over MCP behind its own OAuth 2.1 sign-in.
+    `befree` in `GET /connections` is an object for an account with the `ADMIN` role on a server
+    that has beFree's address configured, and null for everyone else. For those accounts the
+    four `/connections/befree` routes answer 400 `CONNECTION_UNAVAILABLE`. The role is given by
+    a manual database update and no route assigns it.
+
+    Connecting is the same two calls with a trip between them. `POST /connections/befree/start`
+    registers this server at beFree, keeps a PKCE verifier and the hash of a state that starts
+    with `bfconn.w.` on the caller's own row for 15 minutes, and answers the address of beFree's
+    consent screen. There the person signs in and allows reading, or reading and changing.
+    beFree returns to the web app's address with `code` and `state`, and the client passes both
+    to `POST /connections/befree/complete`. A state another account started, a spent one or a
+    late one answers 400 `CONNECTION_TICKET_INVALID`. beFree is connected on the web, and the
+    phone shows its status.
+
+    The level is one of the same three. What was allowed on beFree's screen is the ceiling:
+    `granted` is `[READ]` or `[READ, ACT]`, and a level outside it answers 409
+    `CONNECTION_CONSENT_NEEDED`. At `ACT` the assistant can queue a `BEFREE_ACTION` proposal,
+    one call to a beFree tool that changes the ledger. Approve is the only thing that sends it.
+    Two keys belong to beFree alone and answer 400 when a route throws them: `BEFREE_UNREACHABLE`
+    (beFree could not be reached and nothing was sent) and `BEFREE_REQUEST_FAILED` (beFree was
+    reached and the call did not go through, or did not answer in time). Nothing from the
+    ledger is stored.
 
     **A server without a Google client still answers.** `available` is false when Google sign-in
     has no client id, client secret or web address configured, or when
@@ -273,6 +299,125 @@ paths:
 
         Proposals already in the queue stay. Approving one of them afterwards answers 200 with
         the card still `PENDING` and `CONNECTION_NOT_CONNECTED` in `errorKey`.
+  /connections/befree/start:
+    post:
+      tags:
+      - connections-controller
+      operationId: startBefree
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BefreeStartRequest'
+        required: true
+      responses:
+        '200':
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: '#/components/schemas/BefreeStartResponse'
+        '400':
+          description: '`CONNECTION_UNAVAILABLE`: the caller is not shown beFree (no `ADMIN`
+            role, or the server has no beFree address). `INVALID_REQUEST`: `level` is missing
+            or `OFF`. `BEFREE_UNREACHABLE`: beFree could not be reached.
+            `CONNECTION_OAUTH_FAILED`: beFree refused to register this server, which happens
+            when the web address is missing from its list of allowed return addresses.'
+      summary: Start connecting beFree
+      description: |
+        Registers this server as a client at beFree, stores the trip on the caller's row and
+        answers the address of beFree's consent screen. The client sends the browser there.
+
+        `level` is what the assistant should be allowed once connected. beFree does not take
+        it: the person chooses between reading and changing on beFree's own screen, and `ACT`
+        is stored only when they allowed changing. A second `start` replaces the trip in
+        progress and leaves a working connection alone.
+  /connections/befree/complete:
+    post:
+      tags:
+      - connections-controller
+      operationId: completeBefree
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BefreeCompleteRequest'
+        required: true
+      responses:
+        '200':
+          description: The whole Connected apps state, with `befree` connected.
+          content:
+            '*/*':
+              schema:
+                $ref: '#/components/schemas/ConnectionsDTO'
+        '400':
+          description: '`CONNECTION_UNAVAILABLE`: the caller is not shown beFree.
+            `CONNECTION_TICKET_INVALID`: the state is unknown, older than 15 minutes, already
+            used, or was started by another account. `CONNECTION_OAUTH_FAILED`: beFree refused
+            the code. `BEFREE_UNREACHABLE`: beFree could not be reached.'
+      summary: Finish connecting beFree
+      description: |
+        Takes the `code` and `state` beFree put on the return address. The state is looked up
+        on the caller's own row and spent with one conditional update, then the code is traded
+        for tokens with the PKCE verifier kept at `start`. The refresh token is stored
+        encrypted.
+
+        The stored level is the one asked for at `start`, lowered to `READ` when the person
+        allowed only reading. Connecting again over a working connection revokes the earlier
+        grant at beFree.
+  /connections/befree/level:
+    put:
+      tags:
+      - connections-controller
+      operationId: setBefreeLevel
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SourceLevelRequest'
+        required: true
+      responses:
+        '200':
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: '#/components/schemas/ConnectionsDTO'
+        '400':
+          description: '`CONNECTION_UNAVAILABLE`: the caller is not shown beFree.
+            `CONNECTION_NOT_CONNECTED`: beFree is not connected. `INVALID_REQUEST`: no `level`
+            in the body.'
+        '409':
+          description: '`CONNECTION_CONSENT_NEEDED`: the level is above what was allowed at
+            beFree, or the connection is marked `needsReconnect`. Nothing changed. Call `start`
+            to ask beFree.'
+      summary: Change how far the assistant may go in beFree
+      description: |
+        Sets the level inside what was allowed at beFree. `OFF` is accepted at any time and
+        keeps the connection, so raising it back needs no trip. `DELETE /connections/befree`
+        is the route that removes it.
+  /connections/befree:
+    delete:
+      tags:
+      - connections-controller
+      operationId: disconnectBefree
+      responses:
+        '200':
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: '#/components/schemas/ConnectionsDTO'
+        '400':
+          description: '`CONNECTION_UNAVAILABLE`: the caller is not shown beFree.'
+      summary: Disconnect beFree
+      description: |
+        Revokes the grant at beFree after the row is gone, deletes the row with its encrypted
+        token and drops the access token held in memory. Calling it with nothing connected
+        answers the same 200.
+
+        Changes already in the queue stay. Approving one afterwards answers 200 with the card
+        still `PENDING` and `CONNECTION_NOT_CONNECTED` in `errorKey`.
   /agent/approvals:
     get:
       tags:
@@ -329,6 +474,12 @@ paths:
 
         The claim is one conditional update, so of two taps on Approve one runs the action and
         the other gets 409 `APPROVAL_CLOSED`.
+
+        A `BEFREE_ACTION` calls the stored beFree tool with the stored arguments and needs
+        beFree at `ACT`. It ends `DONE` with no link. When beFree could not be reached the card
+        stays `PENDING` with `BEFREE_UNREACHABLE`, since nothing was sent. A call that beFree
+        refused, or that did not answer in time, ends `FAILED` with `BEFREE_REQUEST_FAILED`:
+        the change may have gone through, so the person checks in beFree before asking again.
 
         By kind: `GOOGLE_CALENDAR_EVENT` inserts an event on the primary Google calendar and
         needs Google Calendar at `ACT`. `GMAIL_SEND` sends one plain-text email from the
@@ -556,6 +707,69 @@ components:
             connect button then.
         google:
           $ref: '#/components/schemas/Google'
+        befree:
+          oneOf:
+          - $ref: '#/components/schemas/Befree'
+          - type: 'null'
+          description: beFree for an account that is shown it, connected or not. Null for
+            every account without the `ADMIN` role and on a server with no beFree address. The
+            clients draw nothing for null.
+    Befree:
+      type: object
+      properties:
+        connected:
+          type: boolean
+          description: A beFree grant is stored for the caller. It stays true while the
+            connection is marked `needsReconnect`.
+        needsReconnect:
+          type: boolean
+          description: beFree refused the stored grant. The assistant treats beFree as `OFF`
+            until the person goes through `start` and `complete` again.
+        level:
+          $ref: '#/components/schemas/ConnectionLevel'
+          description: What the person chose, never above what they allowed at beFree. `OFF`
+            while nothing is connected.
+        granted:
+          type: array
+          description: What was allowed on beFree's screen. Empty while nothing is connected,
+            `[READ]` for reading, `[READ, ACT]` for reading and changing.
+          items:
+            $ref: '#/components/schemas/ConnectionLevel'
+        connectedAt:
+          type:
+          - string
+          - 'null'
+          format: date-time
+    BefreeStartRequest:
+      type: object
+      required:
+      - level
+      properties:
+        level:
+          $ref: '#/components/schemas/ConnectionLevel'
+          description: '`READ` or `ACT`. `OFF` answers 400.'
+    BefreeStartResponse:
+      type: object
+      properties:
+        authUrl:
+          type: string
+          description: The address of beFree's consent screen, with the client id, the return
+            address, the PKCE challenge and the state in its query.
+    BefreeCompleteRequest:
+      type: object
+      required:
+      - code
+      - state
+      properties:
+        code:
+          type: string
+          maxLength: 2048
+          description: The `code` query parameter beFree put on the return address.
+        state:
+          type: string
+          maxLength: 200
+          description: The `state` query parameter from the same address, starting with
+            `bfconn.w.`.
     Google:
       type: object
       properties:
@@ -597,6 +811,7 @@ components:
       - GOOGLE_CALENDAR_EVENT
       - GMAIL_SEND
       - CALENDAR_TASK
+      - BEFREE_ACTION
       description: |
         What a proposal does once approved.
 
@@ -604,6 +819,8 @@ components:
         - GMAIL_SEND: one email sent from the person's Gmail address.
         - CALENDAR_TASK: a task on Beyou's own calendar. The own check is the only source of
           these.
+        - BEFREE_ACTION: one call to a beFree tool that changes the ledger. Only an
+          administrator's account with beFree at `ACT` can have one.
     ApprovalStatus:
       type: string
       enum:
@@ -670,6 +887,9 @@ components:
               message being answered, or null for a new email).
             - CALENDAR_TASK: `title`, `date`, `time` (HH:mm or null) and `note` (1000
               characters at most).
+            - BEFREE_ACTION: `tool` (the beFree tool's name), `toolTitle` (its title, for the
+              card), `summary` (the same line as `title`) and `arguments` (an object with
+              whatever that tool takes, 4000 characters of JSON at most).
         reason:
           type:
           - string
@@ -684,7 +904,8 @@ components:
           type: string
           format: date-time
           description: The moment after which the proposal expires unanswered. An event's
-            start, seven days after an email was proposed, or the end of a task's day.
+            start, seven days after an email or a beFree change was proposed, or the end of a
+            task's day.
         decidedAt:
           type:
           - string
@@ -704,7 +925,7 @@ components:
           - string
           - 'null'
           description: Once `DONE`, where the result opens. The Google event's page, or a path
-            inside Beyou for a task. Null for mail.
+            inside Beyou for a task. Null for mail and for a beFree change.
     ProactiveRequest:
       type: object
       required:
