@@ -676,6 +676,7 @@ resolution rule these rows feed.
 | decidedAt | Instant, nullable | Set by the claim of an Approve and by a Reject. A released claim sets it back to null |
 | errorKey | varchar 60, nullable | Why a `FAILED` proposal failed, or why the last Approve of a `PENDING` one could not run |
 | link | varchar 1000, nullable | Where the result opens once `DONE` |
+| pushSentAt | Instant, nullable (V53) | When a phone was told that this proposal waits. Set by a conditional update before the notification is sent, so a proposal is announced once |
 
 - At most 20 proposals are `PENDING` per account (`AgentApproval.MAX_PENDING`), a rule `ApprovalService` enforces.
 - Every status change is a conditional update in the repository (`claim`, `release`, `finish`, `reject`, `expire`, `failStuck`) that matches the state it expects, so of two requests only one changes the row.
@@ -729,6 +730,21 @@ resolution rule these rows feed.
 
 - Completing a trip clears the `pending_*` columns with one conditional update, which is what makes a state work once.
 - No page, comment or database row of Notion is stored anywhere. Disconnecting revokes the grant at Notion and deletes the row.
+
+**PushDevice** (table push_devices, V53): one phone that asked to be told when the assistant left a note or something waits for an answer. The row is the switch, and no preference column exists beside it.
+
+| Field | Type | Notes |
+|-------|------|-------|
+| id | UUID | |
+| userId | UUID | FK to users with ON DELETE CASCADE. Indexed together with `lastSeenAt` |
+| token | text, unique | The registration token Firebase Cloud Messaging gave the install, 1 to 4,096 characters by a CHECK. Never returned by a route and never exported |
+| platform | varchar 8 | `ANDROID` or `IOS`, with a CHECK. Only Android registers today |
+| createdAt | Instant | |
+| lastSeenAt | Instant | Moved every time the phone sends its token again, which it does on every start |
+
+- A token belongs to one account at a time. Registering is an upsert on `token`, so the same phone under another account moves the row.
+- At most five phones per account (`PushDevice.MAX_PER_ACCOUNT`). Registering a sixth removes the one seen longest ago.
+- A row is deleted when the phone asks (`forget`), and when Firebase answers that the token is no longer registered.
 
 ## Auth and account entities
 
@@ -837,6 +853,7 @@ Understanding the cascades matters most at account deletion, which relies on the
 | User (DB level) | FocusCycle, FocusMicroTask, FederatedIdentity, MoodEntry, CalendarTask, QuickNote, NotificationPreferences, NotificationSend rows | ON DELETE CASCADE | Handled by the database FK |
 | User (DB level) | SecondBrainSourceSetting, SecondBrainFact, SecondBrainQuestion, SecondBrainInsight, SecondBrainNote, SecondBrainWeeklyReview rows | ON DELETE CASCADE | Handled by the database FK. The switches, the profile, the questions with their answers, the overview, the notes and the weekly reviews all go with the account |
 | User (DB level) | ConnectedAccount, ConnectionTicket, AgentApproval, AgentProactive rows | ON DELETE CASCADE | Handled by the database FK. The grant is also revoked at Google once the deletion commits |
+| User (DB level) | PushDevice rows | ON DELETE CASCADE | Handled by the database FK. A deleted account's phones are told nothing more |
 | Chat (no FK) | AgentApproval.chat_id, AgentProactive.updates_chat_id | None | Deleting a conversation leaves the proposals it queued in the queue, and the own check starts a new conversation at its next note |
 | Habit, Goal, DiaryRoutine, Category (service level) | SecondBrainNote rows about them | Moved, never deleted | `SecondBrainHooks` in the delete's own transaction. There is no FK, since a note's subject can be any of four tables. A habit or goal hands its notes to its first category by name; a routine, a category, or a habit or goal with no category turns them LOOSE. A NEW_THING question about the thing, open or waiting, is deleted, and so is an open DRIFT question |
 | Task (DB level) | QuickNote.converted_task_id | ON DELETE SET NULL | The archived note stays and stops pointing at the task. Deleting a task is never blocked by the post-it it came from |
@@ -949,6 +966,7 @@ flowchart LR
     agent_proactive
     befree_connections
     notion_connections
+    push_devices
   end
 
   subgraph auth["Auth"]

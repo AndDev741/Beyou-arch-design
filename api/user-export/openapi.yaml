@@ -31,7 +31,8 @@ paths:
         laps, archived cycles included, and `studySessions` with the cycle and lap
         each one went into), `focus` (`cycles`, `microTasks`), `dailyBriefings` (the
         generated lines for the days retention keeps), `engagementEmailsSent`,
-        `connectedApps`, `assistantProposals`, `assistantOwnCheck` and `notIncluded`.
+        `connectedApps`, `assistantProposals`, `assistantOwnCheck`, `pushDevices` and
+        `notIncluded`.
 
         `profile.reminders` is the calendar reminder settings: `emails`,
         `browserNotifications` and `defaultTime` (HH:mm). An account that never
@@ -98,6 +99,10 @@ paths:
         `lastRunAt` and `mailLookedAtUntil`, the moment up to which it has looked
         at new mail. The notes it wrote are under `agentChats`, in the
         conversation it writes into.
+
+        `pushDevices` lists the phones registered for the assistant's
+        notifications: `platform`, `registeredAt` and `lastSeenAt`. The token a
+        phone registered with is a capability to notify it and is left out.
 
         `notIncluded` names routine snapshots, the text read out of notebook
         sources, the stored book files, the day-by-day XP ledger, the briefing's
