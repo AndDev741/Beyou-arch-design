@@ -500,6 +500,7 @@ Quatro tabelas chegaram juntas na V45. As anotações vieram na V47 e as revisõ
 | study_goal | varchar(300) | O objetivo da sala de estudo para a página, enviado antes dos trechos em toda resposta. Adicionado na V36 |
 | study_scope | varchar(16) | De quem são as anotações que a IA lê: PAGE (a página e as de cima, o padrão), SUBTREE ou TOPIC. Com CHECK |
 | study_setup_at | timestamptz | Quando a sala de estudo foi preparada pela última vez; nulo abre a sala na tela de preparo |
+| archived_at | timestamptz | Gravado num tópico que a pessoa guardou, nulo enquanto está em uso. Nunca é gravado numa PAGE. As páginas leem o do tópico pelo `ProgressGraph`. Um tópico arquivado sai da home, da busca e da revisão geral e mantém todo o resto. Adicionado na V54 |
 
 Uma constraint CHECK segura o formato: um TOPIC não tem pai nem tópico, uma PAGE tem os dois. A entidade é `@DynamicUpdate`, então o autosave e uma mudança de status que chegam no mesmo instante gravam cada um só as próprias colunas.
 

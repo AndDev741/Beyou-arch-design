@@ -24,7 +24,8 @@ paths:
         DAILY or LIST, items carry `orderIndex`), `feedback`, `agentChats`,
         `checkHistory` (the last 366 days), `moodEntries` (notes in full),
         `calendarTasks`, `quickNotes`, `secondBrain` (`facts`, `questions`, `notes`,
-        `insight`, `sources`, `weeklyReviews`), `notebook` (`pages`, `board`, `flashcards`,
+        `insight`, `sources`, `weeklyReviews`), `notebook` (`pages`, with `archivedAt`
+        set on an archived topic, `board`, `flashcards`,
         `flashcardReviews`, `sources`, `bookHighlights`, `studyChats`, `studyOutputs`,
         `roadmapDrafts`,
         `studyCycles` with each cycle's week, topics, blocks, lap progress and closed

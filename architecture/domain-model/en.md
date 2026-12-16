@@ -502,6 +502,7 @@ Four tables arrived together in V45. The notes followed in V47 and the weekly re
 | study_goal | varchar(300) | The study room's goal for the page, sent ahead of the passages with every answer. Added in V36 |
 | study_scope | varchar(16) | Whose notes the study AI reads: PAGE (the page and the pages above, the default), SUBTREE or TOPIC. CHECK-constrained |
 | study_setup_at | timestamptz | When the study room was last set up; null opens it on its setup screen |
+| archived_at | timestamptz | Set on a topic the person put away, null while it is in use. Never set on a PAGE. Pages read their topic's through `ProgressGraph`. An archived topic leaves the home, search and the general review and keeps everything else. Added in V54 |
 
 A CHECK constraint holds the shape: a TOPIC has no parent and no topic, a PAGE has both. The entity is `@DynamicUpdate`, so the autosave and a status change landing in the same moment each write only their own columns.
 

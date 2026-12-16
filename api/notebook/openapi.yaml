@@ -49,6 +49,14 @@ info:
     when the page it aims at reaches DONE. A cycle that belongs to somebody else answers
     `STUDY_CYCLE_NOT_OWNED`, and the topics and pages a cycle names are checked like every other page.
 
+    A topic can be archived (`PUT /notebook/topics/{topicId}/archive`) and brought back. Archiving
+    hides; it deletes nothing. The topic leaves the home's list and counts, "continue studying",
+    search, the general review queue and Second Brain, and the home lists it apart under `archived`.
+    Its pages still open, each says so in `topicArchivedAt`, and its own cards can still be reviewed
+    with `GET /notebook/cards/due?topicId=`. Two refusals keep it from clashing with the study
+    cycles, both 409: archiving a topic an active cycle plans answers `NOTEBOOK_TOPIC_IN_CYCLE`,
+    and a cycle naming an archived topic, or any page under one, answers `NOTEBOOK_TOPIC_ARCHIVED`.
+
     The study AI cites the person's material. Summaries, study guides, quizzes and AI flashcards are
     written only from numbered passages, the page's own notes and its ancestors' first, then the
     passages retrieved from its sources. The chat starts from the same passages and goes on from the
@@ -133,7 +141,8 @@ paths:
         due cards, its source count and a miniature of its board (`preview`, `previewEdges`) for the
         card. `continueStudying` is the page opened most recently, and it stays null until a page has
         been opened. `review` counts the cards due today in the caller's own timezone, by topic, with
-        the review streak.
+        the review streak. Archived topics are left out of all three and listed under `archived`,
+        most recently archived first, each with the cards of its own that are due.
   /notebook/pages:
     post:
       tags:
@@ -442,6 +451,38 @@ paths:
         All three are replaced, so a field sent as null clears that link. The category decides where
         notebook XP goes from now on; XP already paid stays where it went. The habit lets a focus session
         started from this topic preselect that habit's item on today's routine.
+  /notebook/topics/{topicId}/archive:
+    put:
+      tags:
+      - notebook-controller
+      operationId: archiveTopic
+      parameters:
+      - name: topicId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: A topic, meaning a root page. A page id answers `NOTEBOOK_TOPIC_REQUIRED`.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ArchiveTopicRequestDTO'
+        required: true
+      responses:
+        '204':
+          description: No Content
+      summary: Archive a topic, or bring it back
+      description: |
+        `archived` is the state to be in, not a toggle, so a repeated request or one from a second
+        device changes nothing and answers 204 again. Archiving keeps every page, card, source and
+        link; unarchiving brings the topic back to the home exactly as it was.
+
+        While an active study cycle plans the topic, or any page under it, archiving answers 409
+        `NOTEBOOK_TOPIC_IN_CYCLE` with `details.cycleId` and `details.cycleName`, so the client can
+        name the cycle. Take the topic out of that cycle or archive the cycle first. Unarchiving is
+        never refused.
   /notebook/topics/{topicId}/tree:
     get:
       tags:
@@ -722,7 +763,16 @@ paths:
           type: string
           format: uuid
         description: Only the cards on this page and everything below it, through the tree and through
-          its boards, linked pages included. Left out, the queue covers every card the caller has.
+          its boards, linked pages included.
+      - name: topicId
+        in: query
+        required: false
+        schema:
+          type: string
+          format: uuid
+        description: Only the cards of the pages whose home is this topic. A page that another topic
+          links on its board stays in its own topic's queue. The topic may be archived. A page id
+          answers `NOTEBOOK_TOPIC_REQUIRED`, and sending it with `scopePageId` answers `INVALID_REQUEST`.
       responses:
         '200':
           description: OK
@@ -736,6 +786,9 @@ paths:
         one read. `total` counts all of them, so a backlog shows its real size and is worked through over
         several sessions. Each card carries `intervals`, the days each rating would schedule it for, for
         the labels under the four buttons.
+
+        With neither parameter the queue covers every card the caller has, except those in archived
+        topics. `topicId` is "review just this one": that topic's own cards and nobody else's.
   /notebook/cards/{cardId}:
     patch:
       tags:
@@ -2558,6 +2611,35 @@ components:
           description: |
             A passage from the book reader to add last, as one bookQuote block. Optional; at least one
             of the three must be sent.
+    ArchiveTopicRequestDTO:
+      type: object
+      properties:
+        archived:
+          type: boolean
+          description: The state to be in. True archives the topic, false brings it back.
+      required:
+      - archived
+    ArchivedTopicDTO:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        icon:
+          type: string
+        progress:
+          $ref: '#/components/schemas/ProgressDTO'
+        cardsDue:
+          type: integer
+          format: int32
+          description: The topic's own cards due today, which the general review leaves out. They are
+            reviewed from inside the topic.
+        archivedAt:
+          type: string
+          format: date-time
+      description: An archived topic as the home lists it, enough to open it or bring it back.
     BaseCheck:
       type: object
       properties:
@@ -3328,6 +3410,12 @@ components:
           description: The page opened most recently. Null until a page has been opened.
         review:
           $ref: '#/components/schemas/ReviewSummaryDTO'
+        archived:
+          type: array
+          items:
+            $ref: '#/components/schemas/ArchivedTopicDTO'
+          description: Archived topics, most recently archived first. They are in none of the fields
+            above.
     LayoutRequestDTO:
       type: object
       properties:
@@ -3504,6 +3592,11 @@ components:
           description: |
             Goes up on every write of the document (the autosave, an append, a block the server adds).
             The editor saves from it, and merges when a newer one arrives.
+        topicArchivedAt:
+          type: string
+          format: date-time
+          description: When the page's topic was archived, on the topic and on every page under it.
+            Null while the topic is in use.
       description: A page as its screen shows it. A topic is a page with kind TOPIC.
     PageSearchHitDTO:
       type: object
