@@ -332,7 +332,7 @@ Six switches say what Second Brain may read. Each row below is exactly what `Sec
 | GOALS | On | The open goals with an end date, the three closest to it: name, progress, days to the end date and pace. A goal on the drift list comes from these three. A weekly review also reads the goals completed in its week and the value of each open goal |
 | MOOD | On | The level logged on each of those 14 days, given to the model as this week's and last week's averages. The mood-link pattern reads the levels of the eight closed weeks, and a weekly review shows its week's average. No other block on the page shows mood |
 | CALENDAR | Off | Open calendar tasks dated up to 21 days ahead, the overdue ones included, 30 at most: the title and how many days away it is |
-| NOTEBOOK | Off | The 20 most recently updated study topics: the title and how many subtopics are done |
+| NOTEBOOK | Off | The 20 most recently updated study topics, archived ones left out: the title and how many subtopics are done |
 | IDEAS | Off | The text of the 15 newest notes on the Ideas board. Archived notes are left out |
 
 Whatever the switches say, the overview, follow-up and review prompts also carry the profile lines. The overview's prompt adds the recent answers, and the follow-up prompt adds the last 15 questions with their answers. The facts prompt reads no source at all: it gets the one question, its answer and the profile. Beyou adds no display name and no e-mail address to any of them.

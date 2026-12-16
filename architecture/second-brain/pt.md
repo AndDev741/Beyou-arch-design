@@ -332,7 +332,7 @@ Seis chaves dizem o que o Segundo Cérebro pode ler. Cada linha abaixo é exatam
 | GOALS | Ligada | As metas abertas com data final, as três mais próximas dela: nome, progresso, dias até a data final e ritmo. Uma meta na lista de desvio sai dessas três. Uma revisão da semana também lê as metas concluídas na semana dela e o valor de cada meta aberta |
 | MOOD | Ligada | O nível registrado em cada um desses 14 dias, entregue ao modelo como as médias desta semana e da anterior. O padrão de ligação com o humor lê os níveis das oito semanas fechadas, e uma revisão da semana mostra a média da semana dela. Nenhum outro bloco da página mostra o humor |
 | CALENDAR | Desligada | Tarefas abertas do calendário com data até 21 dias à frente, as atrasadas incluídas, 30 no máximo: o título e a quantos dias está |
-| NOTEBOOK | Desligada | Os 20 tópicos de estudo atualizados mais recentemente: o título e quantos subtópicos estão concluídos |
+| NOTEBOOK | Desligada | Os 20 tópicos de estudo atualizados mais recentemente, sem os arquivados: o título e quantos subtópicos estão concluídos |
 | IDEAS | Desligada | O texto das 15 notas mais novas do quadro de Ideias. As arquivadas ficam de fora |
 
 Digam o que disserem as chaves, os prompts da visão geral, das perguntas de acompanhamento e da revisão também levam as linhas do perfil. O prompt da visão geral acrescenta as respostas recentes, e o das perguntas de acompanhamento acrescenta as últimas 15 perguntas com as respostas. O prompt de fatos não lê fonte nenhuma: recebe a pergunta, a resposta dela e o perfil. O Beyou não acrescenta nome de exibição nem e-mail a nenhum deles.
