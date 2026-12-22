@@ -489,7 +489,7 @@ Four tables arrived together in V45. The notes followed in V47 and the weekly re
 | kind | NotebookPageKind | TOPIC or PAGE, varchar with a CHECK |
 | parent_id | UUID | Null only on a topic. Cascade: deleting a page deletes its subtree |
 | topic_id | UUID | The root topic, stored on the row so a topic's tree is one indexed read. Null on the topic itself |
-| title / icon / description | varchar 255 / 64 / 512 | |
+| title / icon / description | varchar 255 / 64 / 600 | |
 | content | text | The BlockNote document as JSON. Text and not JSONB, like every other JSON this schema stores, because nothing queries inside it |
 | content_text | text | Plain text extracted on the server by `BlockText` on every save, never taken from the client. What the AI reads and the export ships |
 | content_revision | bigint | Goes up on every write of `content`; every writer writes with a compare-and-set on it, and a save from an older revision is refused (NOTEBOOK_CONTENT_CONFLICT) and merged by the client. Added in V37 |
