@@ -487,7 +487,7 @@ Quatro tabelas chegaram juntas na V45. As anotações vieram na V47 e as revisõ
 | kind | NotebookPageKind | TOPIC ou PAGE, varchar com CHECK |
 | parent_id | UUID | Nulo só num tópico. Cascade: apagar uma página apaga a subárvore |
 | topic_id | UUID | O tópico raiz, gravado na linha para que a árvore de um tópico seja uma leitura indexada. Nulo no próprio tópico |
-| title / icon / description | varchar 255 / 64 / 512 | |
+| title / icon / description | varchar 255 / 64 / 600 | |
 | content | text | O documento BlockNote em JSON. Text e não JSONB, como todo JSON que este schema guarda, porque nada consulta dentro dele |
 | content_text | text | Texto puro extraído no servidor pelo `BlockText` a cada salvamento, nunca vindo do cliente. É o que a IA lê e o que a exportação leva |
 | content_revision | bigint | Sobe a cada escrita de `content`; toda escrita usa um compare-and-set sobre ele, e um salvamento de uma revisão mais antiga é recusado (NOTEBOOK_CONTENT_CONFLICT) e juntado pelo cliente. Entrou na V37 |

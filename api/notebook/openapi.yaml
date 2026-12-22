@@ -2958,7 +2958,7 @@ components:
           minLength: 0
         description:
           type: string
-          maxLength: 512
+          maxLength: 600
           minLength: 0
         icon:
           type: string
@@ -3061,7 +3061,7 @@ components:
           minLength: 0
         description:
           type: string
-          maxLength: 512
+          maxLength: 600
           minLength: 0
         icon:
           type: string
@@ -4453,7 +4453,7 @@ components:
           description: Blank clears it.
         description:
           type: string
-          maxLength: 512
+          maxLength: 600
           minLength: 0
           description: Blank clears it.
     UpdateSourceRequestDTO:
