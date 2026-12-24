@@ -1,32 +1,43 @@
 flowchart TD
   subgraph page["The page · web and phone"]
-    READ["GET /second-brain<br/>seven blocks · one read-only transaction"]
+    READ["GET /second-brain<br/>twelve blocks · one read-only transaction<br/>patterns and drift computed on each read"]
     ASK["Questions<br/>refill · answer · skip"]
-    WRITE["Overview<br/>first one on request · then once a day"]
-    EDIT["Profile and switches<br/>20 facts of 200 characters · 6 sources"]
+    WRITE["Overview<br/>first one on request · then once a day<br/>DELETE turns the AI side off"]
+    REVIEW["Weekly review<br/>written on the first visit after a week closed<br/>one intention for the week ahead"]
+    EDIT["Profile and switches<br/>20 facts of 200 characters · 6 sources · mail opt-in"]
   end
 
   subgraph domain["domain/secondbrain"]
     SVC["SecondBrainService<br/>no transaction open across a model call<br/>no model before the first overview"]
     STORE["SecondBrainStore<br/>short transactions · advisory lock · owner in every lookup"]
     SIG["SecondBrainSignals<br/>a source that is off is not queried"]
-    AI["SecondBrainAi<br/>three structured calls · no tools · time budgets"]
+    AI["SecondBrainAi<br/>four structured calls · no tools · time budgets"]
+    COACH["SecondBrainCoachScheduler · SecondBrainCoachService<br/>hourly · acts at 8 local time<br/>review · drift questions · one mail at most"]
   end
 
   DATA[("Routine snapshots · goals · mood levels<br/>calendar tasks · topic titles · ideas")]
-  TABLES[("second_brain_sources · second_brain_facts<br/>second_brain_questions · second_brain_insights")]
+  TABLES[("second_brain_sources · second_brain_facts<br/>second_brain_questions · second_brain_insights<br/>second_brain_notes · second_brain_weekly_reviews")]
   LLM["🔌 Shared LLM endpoint"]
-  CHAT["🤖 Assistant chat<br/>reads the profile on every turn"]
+  CHAT["🤖 Assistant chat<br/>reads the profile and the week's intention on every turn"]
+  BRIEF["🌅 Daily briefing<br/>an unseen review · the drift list"]
+  MAIL["✉️ EmailService<br/>opt-in · verified address · unsubscribe link"]
 
   READ --> SVC
   ASK --> SVC
   WRITE --> SVC
+  REVIEW --> SVC
   EDIT --> SVC
+  COACH --> SVC
+  COACH -->|"drift questions due"| STORE
   SVC --> STORE
   SVC --> SIG
   SVC --> AI
   SIG -->|"enabled sources only"| DATA
   STORE --> TABLES
   AI --> LLM
-  STORE -->|"profile lines"| CHAT
+  STORE -->|"profile lines · intention"| CHAT
   ASK -.->|"a draft the person sends"| CHAT
+  CHAT -.->|"memory tools · secondBrain refresh"| READ
+  TABLES -->|"an unseen review"| BRIEF
+  DATA -->|"the drift list, from numbers"| BRIEF
+  COACH -->|"weekly review · drift question"| MAIL

@@ -113,7 +113,7 @@ Eight reads go to the database every time, and each service says why in its own 
 | Study cycles (`StudyCycleService`) | The reads also write (a GOAL block gets its concept fixed when it is first opened), and every pomodoro and page status change moves the numbers, so a cached answer would need evicting from the focus, page, board and quiz paths |
 | Calendar (`CalendarService`) | A range per read, and the overview also draws on routine snapshots, goals and mood entries, so every routine check, goal edit and mood tap would have to evict it. What it costs instead is a handful of indexed queries over at most nine weeks |
 | Ideas board (`QuickNoteService`) | One indexed query over at most two hundred short rows, and nothing else in the product is computed from them. A cache would save nothing and could serve a board from before a drag saved on another device |
-| Second Brain (`SecondBrainStore`) | Every read of its own tables is one indexed query over a few dozen short rows, and a switch flipped on the phone has to show on the web at the next read. The page's goals, routine and areas blocks are computed on each read from the repositories of those domains |
+| Second Brain (`SecondBrainStore`) | Every read of its own tables is one indexed query over a few dozen short rows, and a switch flipped on the phone has to show on the web at the next read. The page's goals, routine and areas blocks are computed on each read from the repositories of those domains, and so are the patterns and the drift list since step three. Those need eight weeks of routine snapshots, which one request reads once, as days and checks without the stored structure, and slices in memory. The weekly reviews are stored rows and need no cache either |
 
 None of them is read by a cached method either, which is why their writes evict nothing. The exceptions write into cached data. Completing a calendar task and the notebook's rewards change the user's XP, and turning an Ideas note into a task creates a task, so those three paths run the ordinary per-user eviction.
 
@@ -138,6 +138,7 @@ Several in-memory caches live outside the cache manager, invisible to the cache 
 | Google public keys | ID-token verification | Cached internally by Google's verifier library |
 | Federated provider keys | OIDC ID-token verification: each issuer's JWKS, plus the time of its last refetch | Caffeine, 32 issuers max, 6 h after write. An unknown `kid` refetches at most once a minute per issuer (`OidcIdTokenVerifier`) |
 | Active stream counters | Caps concurrent agent SSE streams per user | Plain map |
+| Google access tokens | The assistant's calls to Google Calendar and Gmail for an account that connected Google | Plain map per instance in `GoogleConnectionService`, one entry per user. Replaced 60 seconds before the token ends, and dropped on disconnect, on account deletion and when Google refuses the grant |
 
 The login-attempt cache carries a documented tradeoff: it is in-memory on purpose for a single-host deployment, which means a restart forgives all counters. The wrong-password path refreshes the window, so a persistent brute-forcer never ages out.
 

@@ -36,7 +36,7 @@ flowchart TD
 
 O site de marketing fica na raiz do repositório, fora do glob do workspace de propósito: é HTML sem framework, construído em Python, que vai sozinho para o Cloudflare Pages, e nenhum build da raiz o toca.
 
-## Os oito pacotes
+## Os nove pacotes
 
 | Pacote | Guarda | O maior consumidor |
 |--------|--------|--------------------|
@@ -48,6 +48,7 @@ O site de marketing fica na raiz do repositório, fora do glob do workspace de p
 | validation | Schemas zod por formulário, como fábricas cientes de tradução | Todo formulário nas duas plataformas |
 | icons | Registro de ícones neutro de plataforma, busca bilíngue, recentes | Cada app fornece só o renderizador |
 | contracts | Tipos gerados de um snapshot OpenAPI commitado | Ligado antes do uso; o CI guarda contra staleness |
+| book-reader | O leitor de PDF do caderno de estudos: um componente React de DOM em cima do pdf.js (build legacy), com a geometria das páginas, a camada de texto e o sumário. Sem router, store nem traduções; rótulos e dados entram por props | A sala de estudo do web, e o leitor do celular dentro de um componente DOM do Expo |
 
 O pacote de contratos merece sua nota honesta: é andaime ligado antes dos consumidores. O CI regenera os tipos e compara com os commitados, o que pega uma regeneração esquecida mas não a deriva contra o backend vivo, já que o endpoint da spec fica atrás de autenticação. Levar os tipos gerados para dentro dos repositórios da api é a próxima fase nomeada.
 

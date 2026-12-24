@@ -119,6 +119,35 @@ paths:
             text/event-stream:
               schema:
                 $ref: '#/components/schemas/SseEmitter'
+      summary: Send a message and stream the turn
+      description: |
+        The turn arrives as server-sent events, each with a `type` and a `data` object.
+
+        - `token`: `text`, a piece of the reply.
+        - `tool` with `status` `started`: `tool`, the name of a tool the assistant began.
+        - `tool` with `status` `finished`: `tool`, `domains`, and `error` when the tool
+          failed. A tool that showed something adds what it showed: `diagram`, `pageId` with
+          `pageTitle`, or `approvalId`.
+        - `done`: `segments`, the whole turn in its final form. The client swaps the segments
+          it built from the live events for these, and the same list is what
+          `GET /ai/agent/chats/{chatId}/messages` returns later.
+        - `error`: `error`, an error key.
+
+        `domains` names what the client should read again: `categories`, `habits`, `tasks`,
+        `goals`, `routines`, `perfil`, `focus`, `mood`, `calendar`, `quickNotes`, `notebook`,
+        `studyCycles`, `secondBrain` and `approvals`. The last one arrived with the outside
+        apps. `queueGoogleCalendarEvent` and `queueEmail` report it, and a client answers by
+        reading `GET /agent/approvals` and `GET /agent/home` again.
+
+        `approvalId` is the id of the proposal a queue tool wrote. The client draws that
+        proposal's card inside the conversation and reads its state from the approval queue, so
+        a turn stored last week shows the answer the card has today.
+
+        One `error` value belongs to the outside apps. After a turn has read Google Calendar or
+        Gmail, a tool that edits, deletes, completes or remembers is held back until the
+        person's next message. Its `finished` event carries `error` `HeldAfterOutsideContent`
+        and an empty `domains`, and the tool did not run. The
+        [AI agent topic](/architecture/ai-agent) lists what stays allowed.
   /ai/agent/chats/{chatId}/messages:
     get:
       tags:
@@ -153,19 +182,44 @@ components:
             $ref: '#/components/schemas/AgentSegment'
     AgentSegment:
       type: object
+      description: One piece of an assistant turn, a run of text or one tool the assistant
+        used. Null fields are left out of the JSON, so a segment carries only what its kind
+        needs.
       properties:
         type:
           type: string
+          description: '`text` or `tool`.'
         text:
           type: string
         tool:
           type: string
+          description: The tool's name. A proposal written by the assistant's own check
+            carries `queueCalendarTask`, `queueGoogleCalendarEvent` or `queueEmail` here.
         error:
           type: string
+          description: Absent when the tool succeeded. `HeldAfterOutsideContent` marks a tool
+            held back because the turn had already read Google Calendar or Gmail.
         domains:
           type: array
+          description: What the client reads again after this tool. `approvals` is the
+            approval queue and the assistant's home summary.
           items:
             type: string
+        diagram:
+          type: object
+          additionalProperties: {}
+          description: The diagram a tool showed, when it showed one.
+        pageId:
+          type: string
+          format: uuid
+          description: The notebook page a tool put a diagram on.
+        pageTitle:
+          type: string
+        approvalId:
+          type: string
+          format: uuid
+          description: The proposal this tool put in the approval queue. The card is drawn
+            from `GET /agent/approvals`, never from this segment.
     AiAgentRequest:
       type: object
       properties:

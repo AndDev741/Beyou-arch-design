@@ -1,6 +1,6 @@
 ---
 title: "Domain Model"
-summary: "Every entity in Beyou: the core loop of habits, tasks, goals, and routines, plus the history, snapshot, Focus Mode, mood, calendar, Ideas board, Second Brain, study notebook, feedback, and AI chat families built around it."
+summary: "Every entity in Beyou: the core loop of habits, tasks, goals, and routines, plus the history, snapshot, Focus Mode, mood, calendar, Ideas board, Second Brain, study notebook, feedback, AI chat, and outside apps families built around it."
 ---
 
 This document covers every entity in the Beyou domain, explaining what each one does for the user and how it is structured in the database. The goal is a clear mental model of the data layer before reading or writing code.
@@ -9,7 +9,7 @@ One ground rule shapes everything here: the schema belongs to Flyway. Migrations
 
 ## The big picture
 
-Beyou's domain revolves around a simple idea: a user creates habits, tasks, and goals, organizes them into categories, and executes them through daily routines. Every check generates XP and writes history. Around that core loop sit the supporting families: daily history rows, immutable routine snapshots, the Focus Mode's cycles and micro-tasks, mood entries and the journal, dated calendar tasks, the notes on the Ideas board, Second Brain's profile and questions, the study notebook, feedback threads, and the AI agent's chats.
+Beyou's domain revolves around a simple idea: a user creates habits, tasks, and goals, organizes them into categories, and executes them through daily routines. Every check generates XP and writes history. Around that core loop sit the supporting families: daily history rows, immutable routine snapshots, the Focus Mode's cycles and micro-tasks, mood entries and the journal, dated calendar tasks, the notes on the Ideas board, Second Brain's profile and questions, the study notebook, feedback threads, the AI agent's chats, and the Google account a person connected to the assistant with its approval queue.
 
 ```mermaid
 flowchart TD
@@ -60,7 +60,7 @@ flowchart TD
 | timezoneSource | TimezoneSource enum | DEFAULT, DETECTED or EXPLICIT: whether the zone above was ever actually chosen. Only DEFAULT may be corrected automatically |
 | widgetsIdInUse | List of String | Active dashboard widget IDs |
 | isTutorialCompleted | boolean | Onboarding flag |
-| userContext | String (2000) | The AI agent's global memory about this user |
+| userContext | String (2000) | What is left of the note the AI agent kept about this user before Second Brain memory. Nothing writes it any more: the person keeps or deletes its lines on the Second Brain page, and until then it still rides in the agent's prompt |
 | xpDecayStrategy | XpDecayStrategy enum | GRADUAL, FLAT, or TIME_WINDOW; how late check-ins lose XP |
 | maxConstance | Integer | Highest streak ever achieved |
 | completedDays | Set of LocalDate | Days with completed routine activity |
@@ -397,9 +397,9 @@ The snapshot scheduler runs per timezone, using each account's own timezone colu
 
 ## Second Brain
 
-**Product role**: the page that tells a person whether they are on course toward what they said they want, or drifting. It keeps four things: the switches for what it may read, a short profile, the questions it asked with their answers, and the last overview it wrote. The rules and the class that owns each are in the [Second Brain topic](/architecture/second-brain).
+**Product role**: the page that tells a person whether they are on course toward what they said they want, or drifting. It keeps six things: the switches for what it may read, a short profile, the questions it asked with their answers, the last overview it wrote, dated notes about the person's habits, goals, routines and categories, and one review for each closed week. The rules and the class that owns each are in the [Second Brain topic](/architecture/second-brain).
 
-Four tables arrived together in V45.
+Four tables arrived together in V45. The notes followed in V47 and the weekly reviews in V49.
 
 **SecondBrainSourceSetting** (table second_brain_sources): one row per account and source the person has touched.
 
@@ -415,19 +415,20 @@ Four tables arrived together in V45.
 |-------|------|-------|
 | kind | SecondBrainFactKind (varchar 16) | OBJECTIVE, LIKE or ABOUT, with a CHECK mirroring the enum |
 | text | String (200) | One line, stored with the ends trimmed. The cap sits in the column as well, so a client that skips the DTO, or a model that ignores its prompt, cannot store more than a chat prompt should carry |
-| origin | SecondBrainFactOrigin (varchar 16) | USER for a line typed on the page, ANSWER for one learned from an answer. Never updated: a learned line the person corrected was still learned |
+| origin | SecondBrainFactOrigin (varchar 16) | USER for a line typed on the page, ANSWER for one learned from an answer, ASSISTANT for one the assistant saved in a conversation, OLD_NOTE for one kept from the old hidden note. Never updated: a learned line the person corrected was still learned |
 | createdAt / updatedAt | Instant | |
 
 **SecondBrainQuestion** (table second_brain_questions): one row per question ever asked, open or closed.
 
 | Field | Type | Notes |
 |-------|------|-------|
-| kind | SecondBrainQuestionKind (varchar 24) | PROFILE_OBJECTIVES, PROFILE_LIKES, PROFILE_ABOUT, CHECK_IN or FOLLOW_UP. The enum carries the fixed wording of the first four in English and Portuguese |
+| kind | SecondBrainQuestionKind (varchar 24) | PROFILE_OBJECTIVES, PROFILE_LIKES, PROFILE_ABOUT, CHECK_IN, FOLLOW_UP, NEW_THING or, since V49, DRIFT. The enum carries the fixed wording of the first four in English and Portuguese, NEW_THING's three wordings (habit, goal, routine) with the thing's name filled in, and DRIFT's two, a habit's with its name and how many of the last times it was done and a goal's with its name |
 | text | String (300) | Stored in the language the account read Beyou in when the question was asked |
-| status | SecondBrainQuestionStatus (varchar 12) | OPEN, ANSWERED or SKIPPED, default OPEN |
+| status | SecondBrainQuestionStatus (varchar 12) | OPEN, ANSWERED or SKIPPED, default OPEN. Since V49 also WAITING, for a NEW_THING question created while five were open. It is stored and never sent to a client, and a refill turns it OPEN when there is room |
 | answer | String (2000), nullable | What the person wrote back. Null while OPEN and for a SKIPPED question |
 | createdAt | Instant | |
 | answeredAt | Instant, nullable | Set when answered. A skipped question keeps it null |
+| subjectType / subjectId | SecondBrainSubjectType (varchar 16) / UUID, nullable | The habit, goal or routine a NEW_THING question asks about, or the habit or goal of a DRIFT question. Null on every other kind. Added in V47, so a thing is asked about once and its open question goes when it is deleted |
 
 **SecondBrainInsight** (table second_brain_insights): the generated overview, one row per account, keyed by the account's id and replaced on every rewrite.
 
@@ -437,16 +438,42 @@ Four tables arrived together in V45.
 | verdict | SecondBrainVerdict (varchar 16) | ON_COURSE, DRIFTING or TOO_EARLY, with a CHECK mirroring the enum. A column of its own because the page shows it as a label |
 | generatedAt | Instant | The overview is stale once this falls before the account's current day |
 
+**SecondBrainNote** (table second_brain_notes, V47): one row per note about one of the person's things.
+
+| Field | Type | Notes |
+|-------|------|-------|
+| subjectType | SecondBrainSubjectType (varchar 16) | HABIT, GOAL, ROUTINE, CATEGORY or LOOSE, with a CHECK mirroring the enum |
+| subjectId | UUID, nullable | The thing's id. Null exactly when LOOSE, which a CHECK holds. No foreign key: it can point at four tables, and deleting the thing must not delete what the person said about it |
+| subjectName | String (256) | The thing's name when the note was written, and its last name once it is gone |
+| formerType | SecondBrainSubjectType (varchar 16), nullable | What the thing was, once its notes moved on a delete: HABIT, GOAL or ROUTINE |
+| text | String (500) | One note. A thing keeps 30, and a 31st removes the oldest |
+| origin | SecondBrainNoteOrigin (varchar 16) | USER, ANSWER or ASSISTANT. Never updated, like a fact's |
+| createdAt / updatedAt | Instant | createdAt places the note on its thing's timeline |
+
+**SecondBrainWeeklyReview** (table second_brain_weekly_reviews, V49): one row per account and closed week, with `UNIQUE (user_id, week_start)`.
+
+| Field | Type | Notes |
+|-------|------|-------|
+| weekStart | LocalDate | The Monday of the week the review closes, on the account's own calendar |
+| facts | JSON in a text column | The week as it stood when the review was written: the routine counts with seven days, the goals completed, moved and behind, the areas and the mood average. Two more values are read only by the server: how many items held steady in all, which the mail quotes, and a map from goal id to value, which the next review compares against to say which goals moved |
+| text | String (700), nullable | The model's paragraph over those facts. Null when the AI side was not in use or the call failed |
+| intention | String (200), nullable | What the person said they want from the week after this one |
+| seenAt | Instant, nullable | When the person first saw the review on the page. The morning dialog and the weekly mail both read it |
+| createdAt | Instant | |
+
 - **A missing switch is the default.** Routines, goals and mood are on, and calendar, notebook and ideas are off. The default lives in the `SecondBrainSource` enum and `SecondBrainStore.effectiveSources` is the only reader, so nothing was backfilled and a source added later needs no rows either. The row is read through JPA and written only by a native `INSERT ... ON CONFLICT`, because two toggles of a switch with no row yet would otherwise both insert.
-- **`userId` is a bare id on all four**, not a mapped relation. Nothing here needs the account itself, and the foreign key and its cascade live in the migration.
-- **At most 20 facts and 5 open questions per account.** The writes that decide from everything the account holds (a new fact, a refill of the questions, the facts learned from an answer) take a transaction-scoped advisory lock keyed on the account first (`pg_advisory_xact_lock(hashtext('second-brain:' + userId))`). A new account has no row to lock, and without the lock a page that mounts twice would ask every starter question twice.
+- **`userId` is a bare id on all six**, not a mapped relation. Nothing here needs the account itself, and the foreign key and its cascade live in the migration.
+- **At most 20 facts and 5 open questions per account.** The writes that decide from everything the account holds (a new fact, a refill of the questions, the facts learned from an answer) take a transaction-scoped advisory lock keyed on the account first (`pg_advisory_xact_lock(hashtext('second-brain:' + userId))`). A new account has no row to lock, and without the lock a page that mounts twice would ask every starter question twice. A WAITING question does not count toward the five.
+- **A DRIFT question is rationed.** Two can be open at once. No thing is asked about twice inside 21 days, and a thing whose DRIFT question is still open gets no new one however old that question is.
 - **Closed questions are kept.** The starter rule ("never ask this question twice") and the follow-up prompt ("do not repeat yourself") both read them. A question closes once, because answer and skip read it under a row lock.
-- **The overview row is also the opt-in.** `SecondBrainStore.hasInsight` is how the service knows the person has asked for a first overview, and until that row exists no model is called for the questions or the answers.
-- Every lookup of a fact or a question is by id and owner together (`findByIdAndUserId`, `lockByIdAndUserId`), so someone else's row reads exactly like one that does not exist: 404 `SECOND_BRAIN_FACT_NOT_FOUND` or `SECOND_BRAIN_QUESTION_NOT_FOUND`. It is the third domain to answer that way, after the calendar and the Ideas board.
+- **The overview row is also the opt-in.** `SecondBrainStore.hasInsight` is how the service knows the person has asked for a first overview, and until that row exists no model is called for the questions, the answers or a weekly review's paragraph. `DELETE /second-brain/insight` deletes the row, which turns the AI side off again and leaves every other table as it is. An overview refresh that was already running when the person turned it off does not put the row back.
+- Every lookup of a fact or a question is by id and owner together (`findByIdAndUserId`, `lockByIdAndUserId`), so someone else's row reads exactly like one that does not exist: 404 `SECOND_BRAIN_FACT_NOT_FOUND` or `SECOND_BRAIN_QUESTION_NOT_FOUND`. Notes and weekly reviews are looked up the same way and answer `SECOND_BRAIN_NOTE_NOT_FOUND` and `SECOND_BRAIN_REVIEW_NOT_FOUND`. It is the third domain to answer that way, after the calendar and the Ideas board.
 - Two indexes: `(user_id)` on the facts, which every read and the count behind the limit use, and `(user_id, status)` on the questions, for the page's open list and the refill's count.
-- The profile is the one part read outside the page: the assistant's system prompt carries it on every turn (see [AI agent chats](#ai-agent-chats)).
+- **A review is a closing.** Its numbers are stored once and a later check for one of its days does not rewrite them. An account keeps 52, and the oldest is deleted when a 53rd is written. A week with nothing asked and no goal completed or moved gets no row.
+- **Patterns and drift have no table.** Both are computed from the routine snapshots, the goals and the mood levels on every read of the page.
+- Three parts are read outside the page. The assistant's system prompt carries the profile on every turn, and the intention of the last weekly review when there is one (see [AI agent chats](#ai-agent-chats)). The daily briefing reads whether the newest review is still unseen, next to the drift list.
 - The journal has no column here and is never copied here. Mood levels are read at request time through a query that does not select the note.
-- `ON DELETE CASCADE` from `users` on all four, like `quick_notes`. None of this has a meaning past the account it describes.
+- `ON DELETE CASCADE` from `users` on all five, like `quick_notes`. None of this has a meaning past the account it describes.
 - Deliberately not cached, like quick notes and mood. Every read is one indexed query over a few dozen short rows, and a switch flipped on the phone has to show on the web at the next read.
 
 ## Study notebook
@@ -462,7 +489,7 @@ Four tables arrived together in V45.
 | kind | NotebookPageKind | TOPIC or PAGE, varchar with a CHECK |
 | parent_id | UUID | Null only on a topic. Cascade: deleting a page deletes its subtree |
 | topic_id | UUID | The root topic, stored on the row so a topic's tree is one indexed read. Null on the topic itself |
-| title / icon / description | varchar 255 / 64 / 512 | |
+| title / icon / description | varchar 255 / 64 / 600 | |
 | content | text | The BlockNote document as JSON. Text and not JSONB, like every other JSON this schema stores, because nothing queries inside it |
 | content_text | text | Plain text extracted on the server by `BlockText` on every save, never taken from the client. What the AI reads and the export ships |
 | content_revision | bigint | Goes up on every write of `content`; every writer writes with a compare-and-set on it, and a save from an older revision is refused (NOTEBOOK_CONTENT_CONFLICT) and merged by the client. Added in V37 |
@@ -475,6 +502,7 @@ Four tables arrived together in V45.
 | study_goal | varchar(300) | The study room's goal for the page, sent ahead of the passages with every answer. Added in V36 |
 | study_scope | varchar(16) | Whose notes the study AI reads: PAGE (the page and the pages above, the default), SUBTREE or TOPIC. CHECK-constrained |
 | study_setup_at | timestamptz | When the study room was last set up; null opens it on its setup screen |
+| archived_at | timestamptz | Set on a topic the person put away, null while it is in use. Never set on a PAGE. Pages read their topic's through `ProgressGraph`. An archived topic leaves the home, search and the general review and keeps everything else. Added in V54 |
 
 A CHECK constraint holds the shape: a TOPIC has no parent and no topic, a PAGE has both. The entity is `@DynamicUpdate`, so the autosave and a status change landing in the same moment each write only their own columns.
 
@@ -493,13 +521,31 @@ A CHECK constraint holds the shape: a TOPIC has no parent and no topic, a PAGE h
 **NotebookSource** (notebook_sources) and the chunks (notebook_source_chunks):
 
 - A source is PDF, LINK or TEXT, attached to one page and readable from every page below it. `status` is PENDING, READING, READY or FAILED, with `progress` 0 to 100 and an `error_key` when it failed. `enabled` switches it off without deleting it.
-- The PDF itself is never stored. Its text survives in the chunks, page by page, so there is no file on disk to clean up when an account goes.
+- Since V48 a PDF uploaded from the app keeps its file, for the book reader, at `{upload-dir}/notebook-books/{user_id}/{source_id}.pdf`. Four nullable columns came with it. `file_size` (bigint) is the stored file's bytes, and "has a file" means exactly `file_size IS NOT NULL`, which is false on every source written before V48 and on every link and pasted text. `file_sha256` (varchar 64) is the hex hash the clients key their local copy on. `reading_page` (integer, 1-based physical page) and `reading_updated_at` (timestamptz) are where the person left the book, written only by a targeted UPDATE because ingestion writes status and progress to the same row from another thread; the entity is `@DynamicUpdate` as well. `page_count` holds the whole document's page count, even past the 2000 pages that are read.
+- The bytes do not cascade with the row. A source deleted through the service takes its file after the commit, account deletion purges the user's books directory, and a nightly sweep removes any file whose row is gone, which is how a page delete (cascading its sources in SQL) loses its books.
 - A chunk holds about 1000 characters of `content`, its `ordinal` and the PDF `page_number`. `search` is a generated `tsvector` (`simple` config, GIN index) for the full-text fallback, and `embedding` is a `real[]` with the `embedding_model` that made it. No JPA entity maps this table: `SourceChunkStore` reads and writes it with plain SQL. No pgvector either; the study notebook topic explains why.
 
 **NotebookStudyOutput** (notebook_study_outputs) and **NotebookChatMessage** (notebook_chat_messages):
 
 - An output is OVERVIEW, SUMMARY, STUDY_GUIDE or QUIZ. `content` is markdown inside JSON for the first three and the questions with their answers for a quiz, which never leave the server until grading. `score` and `total` hold the last grading, and `passed_at` the first pass, the moment the 20 XP was paid. A page keeps one OVERVIEW.
-- A chat message has `role` USER or ASSISTANT, its `content`, and the answer's `citations` as JSON. Since V41 an answer can also carry `diagram`, the diagram the tutor drew with it, cleaned and stored as JSON in `text`; it is null on questions and on answers without one.
+- A chat message has `role` USER or ASSISTANT, its `content`, and the answer's `citations` as JSON. Since V41 an answer can also carry `diagram`, the diagram the tutor drew with it, cleaned and stored as JSON in `text`; it is null on questions and on answers without one. Since V48 a question asked from the book reader carries `passage`, JSON in `text` with `sourceId`, `sourceTitle`, `pageNumber` and `text`, so the history shows what it was about. It is null on answers and on every other question.
+
+**NotebookBookHighlight** (notebook_book_highlights), added in V48: a passage marked in a book.
+
+| Field | Type | Notes |
+|-------|------|-------|
+| id | UUID | |
+| user_id | UUID | Owner, cascade |
+| source_id | UUID | The book, cascade, so deleting a source, a page or an account takes its highlights |
+| page_number | integer | Physical page, 1-based, CHECK `>= 1`. The same numbering as `notebook_source_chunks.page_number`, so a highlight and a chunk name the same page without conversion |
+| rects | text | JSON `[{x,y,w,h}]`, every value 0 to 1 relative to the page box, so it survives zoom and screen size. At most 64 rectangles, checked by the request DTO |
+| quote | varchar(4000) | The selected text, trimmed |
+| prefix / suffix | varchar(200) | Text either side of the quote, the W3C text quote selector, to find the passage again. Null when none was sent |
+| color | varchar(16) | YELLOW, GREEN, BLUE or PINK, CHECK-constrained to mirror `HighlightColor` |
+| note | varchar(4000) | The person's note on it, nullable |
+| created_at / updated_at | timestamptz | |
+
+Indexed on `(source_id, page_number)` for the reader's list and the 3000-per-book count, and on `(user_id, created_at)` for the export. The service looks a highlight up by id and owner together (404 `NOTEBOOK_HIGHLIGHT_NOT_FOUND`).
 
 **NotebookRoadmapDraft** (notebook_roadmap_drafts), added in V35:
 
@@ -577,10 +623,134 @@ sign-in, and it is the only provider that fills the two token columns V46 added.
 
 **Product role**: the agent chat that can create routines and answer questions keeps its conversations in the domain, with two layers of memory.
 
-- **Chat** (table chats): belongs to a User, has a title and userContextInChat, a 1000-character chat-scoped memory the model rewrites as the conversation evolves. The user entity carries the 2000-character global counterpart (userContext).
+- **Chat** (table chats): belongs to a User, has a title and userContextInChat, a 1000-character chat-scoped memory the model rewrites as the conversation evolves. The user entity still carries the 2000-character account-wide note (userContext) the model used to write; it is read-only now, see the User table.
 - **AgentMessage** (table agent_message): deliberately has no JPA relationship to Chat, just a chatId column with the cascade owned by a database FK. Each message stores its role, a JSON array of content segments, and a sequenceId, unique per chat, which makes ordering explicit instead of timestamp-dependent.
 - Spring AI manages its own spring_ai_chat_memory table for the model's short-term window; it has no JPA entity.
-- Every turn's system prompt also carries the person's Second Brain profile. Those lines are not agent state: they live in second_brain_facts (above), the model cannot write them, and resetting the agent leaves them in place.
+- Every turn's system prompt also carries the person's Second Brain profile, the names of the things they have notes about, and the intention of their last weekly review when it has one. Those are not agent state: they live in second_brain_facts, second_brain_notes and second_brain_weekly_reviews (above). The model adds to them through `rememberAboutUser` and `rememberAboutItem` but cannot edit or delete them, and clearing all conversations leaves them in place.
+- A tool segment can carry `approvalId`, the id of a row in agent_approvals (below). The assistant's own check writes its notes as assistant messages into one conversation per account, "Assistant updates", whose id is kept in agent_proactive.
+
+## Outside apps and the approval queue
+
+**Product role**: the assistant reads a person's Google Calendar and Gmail once they connected a Google account, proposes events and emails that wait for an Approve, and can check new mail and the calendar once a day with nobody at the keyboard. Four tables arrived together in V50. None of them holds mail or events. The flow is in the [AI agent topic](/architecture/ai-agent) and the routes are in the [Connections API](/api/connections).
+
+**ConnectedAccount** (table connected_accounts): the one Google account of a person.
+
+| Field | Type | Notes |
+|-------|------|-------|
+| id | UUID | |
+| userId | UUID | FK to users with ON DELETE CASCADE. Unique together with `provider`, and that constraint is the index every read uses |
+| provider | ConnectionProvider (varchar 20) | `GOOGLE`, the only value so far, with a CHECK mirroring the enum |
+| accountEmail | varchar 320, nullable | The Google address. The page shows it and the next trip to Google uses it as the login hint |
+| refreshTokenEnc | text | Google's refresh token, encrypted with AES-256-GCM by `TokenCipher`. No route returns it and the export leaves it out |
+| grantedScopes | text | The scopes Google granted, separated by spaces. The ceiling of each app is computed from them |
+| calendarLevel / gmailLevel | ConnectionLevel (varchar 8) | `OFF`, `READ` or `ACT`, each with a CHECK. What the person chose, capped by what the scopes cover |
+| needsReconnect | boolean, default false | Google refused the stored grant. Every level reads as `OFF` while it is set |
+| createdAt / updatedAt | Instant | |
+
+- Connecting again with the same Google address updates the row. Another address takes its place, and the earlier grant is revoked at Google.
+- Disconnecting revokes the grant at Google and deletes the row. Account deletion reads the token before the cascade runs and revokes it after the commit.
+
+**ConnectionTicket** (table connection_tickets): a trip to Google's consent screen that has not come back yet.
+
+| Field | Type | Notes |
+|-------|------|-------|
+| id | UUID | |
+| userId | UUID | FK to users with ON DELETE CASCADE, indexed. The account that started the trip is the only one that can finish it |
+| ticketHash | varchar 64, unique | The SHA-256 of the OAuth `state`, in hex. The state itself is never stored |
+| client | ConnectionClient (varchar 8) | `WEB` or `MOBILE`, with a CHECK |
+| calendarLevel / gmailLevel | ConnectionLevel (varchar 8) | The levels asked for, applied when the trip completes |
+| expiresAt | Instant | 15 minutes after the start |
+| createdAt | Instant | |
+
+- An account has one ticket at a time, because a new start deletes the earlier ones.
+- Completing a trip deletes its ticket, and that delete is what makes a state work once.
+
+**AgentApproval** (table agent_approvals): one thing the assistant wants to do, still waiting for the person's answer or already answered.
+
+| Field | Type | Notes |
+|-------|------|-------|
+| id | UUID | |
+| userId | UUID | FK to users with ON DELETE CASCADE. Indexed together with `status` and `createdAt` |
+| kind | ApprovalKind (varchar 30) | `GOOGLE_CALENDAR_EVENT`, `GMAIL_SEND`, `CALENDAR_TASK`, since V51 `BEFREE_ACTION` (one call to a beFree tool that changes the ledger) or, since V52, `NOTION_ACTION` (one call to a Notion tool that changes the workspace), with a CHECK |
+| status | ApprovalStatus (varchar 12) | `PENDING`, `DONE`, `REJECTED`, `EXPIRED` or `FAILED`, with a CHECK |
+| title | varchar 255 | The card's one line |
+| detail | text | The whole action as JSON, with keys that depend on the kind. An email's recipients and body are in it |
+| reason | varchar 500, nullable | Why the assistant proposes it |
+| origin | ApprovalOrigin (varchar 8) | `CHAT` for a conversation, `PASS` for the assistant's own check, with a CHECK |
+| chatId | UUID, nullable | The conversation it was proposed in. It has no FK on purpose, so deleting a conversation leaves a decision still owed in the queue |
+| createdAt / expiresAt | Instant | `expiresAt` is an event's start, seven days after an email was proposed, or the end of a task's day |
+| decidedAt | Instant, nullable | Set by the claim of an Approve and by a Reject. A released claim sets it back to null |
+| errorKey | varchar 60, nullable | Why a `FAILED` proposal failed, or why the last Approve of a `PENDING` one could not run |
+| link | varchar 1000, nullable | Where the result opens once `DONE` |
+| pushSentAt | Instant, nullable (V53) | When a phone was told that this proposal waits. Set by a conditional update before the notification is sent, so a proposal is announced once |
+
+- At most 20 proposals are `PENDING` per account (`AgentApproval.MAX_PENDING`), a rule `ApprovalService` enforces.
+- Every status change is a conditional update in the repository (`claim`, `release`, `finish`, `reject`, `expire`, `failStuck`) that matches the state it expects, so of two requests only one changes the row.
+- A read of the queue deletes closed rows that ended more than 30 days earlier, counting from `decided_at`, or from `expires_at` for a row nobody answered.
+
+**AgentProactive** (table agent_proactive): where the assistant's own check stands for one account.
+
+| Field | Type | Notes |
+|-------|------|-------|
+| userId | UUID | The primary key, and the FK to users with ON DELETE CASCADE |
+| enabled | boolean, default false | The person's switch. An account with no row reads as off |
+| lastRunAt | Instant, nullable | When the last check ran to its end |
+| lastRunDay | LocalDate, nullable | The account's local day of the last scheduled run, which keeps the scheduler to one run a day |
+| mailSeenUntil | Instant, nullable | The moment up to which new mail was looked at. It is all Beyou keeps about a mailbox |
+| updatesChatId | UUID, nullable | The conversation the check writes into. No FK: a deleted conversation is replaced at the next note |
+| unread | boolean, default false | A note was written since the person last looked |
+| createdAt / updatedAt | Instant | |
+
+**BefreeConnection** (table befree_connections, V51): the beFree connection of one administrator's account, and the trip that makes it.
+
+| Field | Type | Notes |
+|-------|------|-------|
+| userId | UUID | The primary key, and the FK to users with ON DELETE CASCADE. One connection per account |
+| clientId | varchar 160, nullable | The client this server registered at beFree for the trip that made the connection. beFree asks for it with every renewal. Null while the row only holds an unfinished trip |
+| level | ConnectionLevel (varchar 8) | `OFF`, `READ` or `ACT`, with a CHECK. Never above what `writeGranted` allows |
+| writeGranted | boolean, default false | What the person allowed on beFree's own screen. `ACT` needs it |
+| refreshTokenEnc | text, nullable | beFree's refresh token under AES-256-GCM (`TokenCipher`). Rewritten at every renewal, since beFree replaces it each time |
+| needsReconnect | boolean, default false | beFree refused the stored grant. The row stays so the page can say so |
+| pendingClientId / pendingStateHash / pendingVerifierEnc / pendingLevel / pendingExpiresAt | nullable | The trip in progress: the client registered for it, the SHA-256 of the OAuth state, the PKCE verifier (encrypted), the level asked for (`READ` or `ACT`) and the moment the trip stops being accepted, 15 minutes after the start |
+| connectedAt | Instant, nullable | |
+| createdAt / updatedAt | Instant | |
+
+- The trip lives apart from `clientId`, so a reconnect given up half way leaves the working connection alone.
+- Completing a trip clears the `pending_*` columns with one conditional update (`spendTrip`), which is what makes a state work once.
+- No ledger entry is stored anywhere. Disconnecting revokes the grant at beFree and deletes the row.
+
+**NotionConnection** (table notion_connections, V52): the Notion connection of one administrator's account, and the trip that makes it. It has the shape of BefreeConnection and one column more.
+
+| Field | Type | Notes |
+|-------|------|-------|
+| userId | UUID | The primary key, and the FK to users with ON DELETE CASCADE. One connection per account |
+| clientId | varchar 160, nullable | The client this server registered at Notion for the trip that made the connection. Notion asks for it with every renewal. Null while the row only holds an unfinished trip |
+| level | ConnectionLevel (varchar 8) | `OFF`, `READ` or `ACT`, with a CHECK. It is the only limit on what the assistant may do in the workspace |
+| writeGranted | boolean, default false | True for every finished connection, since Notion has no reading-only grant. Kept so the level rules read like beFree's |
+| workspaceName | varchar 200, nullable | The workspace the person picked, as Notion named it with the first tokens. Shown in Connected apps |
+| refreshTokenEnc | text, nullable | Notion's refresh token under AES-256-GCM (`TokenCipher`). Rewritten at every renewal, since Notion replaces it each time |
+| needsReconnect | boolean, default false | Notion refused the stored grant. The row stays so the page can say so |
+| pendingClientId / pendingStateHash / pendingVerifierEnc / pendingLevel / pendingExpiresAt | nullable | The trip in progress, as in BefreeConnection |
+| connectedAt | Instant, nullable | |
+| createdAt / updatedAt | Instant | |
+
+- Completing a trip clears the `pending_*` columns with one conditional update, which is what makes a state work once.
+- No page, comment or database row of Notion is stored anywhere. Disconnecting revokes the grant at Notion and deletes the row.
+
+**PushDevice** (table push_devices, V53): one phone that asked to be told when the assistant left a note or something waits for an answer. The row is the switch, and no preference column exists beside it.
+
+| Field | Type | Notes |
+|-------|------|-------|
+| id | UUID | |
+| userId | UUID | FK to users with ON DELETE CASCADE. Indexed together with `lastSeenAt` |
+| token | text, unique | The registration token Firebase Cloud Messaging gave the install, 1 to 4,096 characters by a CHECK. Never returned by a route and never exported |
+| platform | varchar 8 | `ANDROID` or `IOS`, with a CHECK. Only Android registers today |
+| createdAt | Instant | |
+| lastSeenAt | Instant | Moved every time the phone sends its token again, which it does on every start |
+
+- A token belongs to one account at a time. Registering is an upsert on `token`, so the same phone under another account moves the row.
+- At most five phones per account (`PushDevice.MAX_PER_ACCOUNT`). Registering a sixth removes the one seen longest ago.
+- A row is deleted when the phone asks (`forget`), and when Firebase answers that the token is no longer registered.
 
 ## Auth and account entities
 
@@ -591,12 +761,12 @@ Five small entities hang off the account. Three hold hashes for the security flo
 | RefreshToken | refresh_tokens | Hash of the 15-day refresh token, expiry, revokedAt |
 | PasswordResetToken | password_reset_tokens | Hash of the reset token, expiry, usedAt |
 | AccountDeletionCode | account_deletion_codes | BCrypt hash of a six-digit code, expiry, usedAt, and an attempts counter that kills the code after a few wrong guesses |
-| NotificationPreferences | notification_preferences | Whether the account may be sent engagement mail, the token an unsubscribe link carries, and since V40 how calendar reminders reach the account (columns below). OneToOne rather than ManyToOne, keyed by the user's own id via `@MapsId` so the key and the association cannot disagree |
-| NotificationSend | notification_sends | One row per engagement mail actually sent: the kind, and the RECIPIENT'S local date rather than the server's. A UNIQUE constraint on (user, kind, day) is what stops the hourly pass mailing the same thing twice; the same rows answer the per-account gap and the global daily cap |
+| NotificationPreferences | notification_preferences | Whether the account may be sent engagement mail, the token an unsubscribe link carries, since V40 how calendar reminders reach the account, and since V49 whether Second Brain may mail it (columns below). OneToOne rather than ManyToOne, keyed by the user's own id via `@MapsId` so the key and the association cannot disagree |
+| NotificationSend | notification_sends | One row per engagement mail actually sent, and since V49 per Second Brain mail (`SECOND_BRAIN_WEEKLY_REVIEW`, `SECOND_BRAIN_DRIFT`): the kind, and the RECIPIENT'S local date rather than the server's. The kind is a varchar with a CHECK listing the `NudgeKind` names, so a new kind needs a migration beside it. A UNIQUE constraint on (user, kind, day) is what stops the hourly pass mailing the same thing twice; the same rows answer the per-account gap and the global daily cap |
 
 E-mail verification is the exception: it lives as columns on the users table rather than as its own entity. That also means the token sits there in plaintext, unlike the reset and deletion tokens beside it, which are stored as BCrypt hashes.
 
-The unsubscribe token is stored raw too, and that one is a decision rather than an inheritance. The three above are one-shot secrets, so a hash is free. An unsubscribe token is stable — every engagement mail for the rest of the account's life links to it — and a hash cannot be un-hashed to build that link, so hashing would force a new token per send and kill the link in every message already delivered. A row's absence means the account has never been mailed and never opened the setting; readers must treat that as opted in.
+The unsubscribe token is stored raw too, and that one is a decision rather than an inheritance. The three above are one-shot secrets, so a hash is free. An unsubscribe token is stable: every engagement mail for the rest of the account's life links to it, and a hash cannot be un-hashed to build that link, so hashing would force a new token per send and kill the link in every message already delivered. A row's absence means the account has never been mailed and never opened the setting; readers must treat that as opted in to the nudges and the reminders, and as opted out of Second Brain mail.
 
 Unlike the three token tables, this one has no expiry and no single-use marker: a preference is not spent by being used.
 
@@ -605,14 +775,15 @@ Unlike the three token tables, this one has no expiry and no single-use marker: 
 | Column | Type | Default | Notes |
 |--------|------|---------|-------|
 | user_id | UUID | | Primary key and foreign key to `users` |
-| engagement_email | boolean | true | Engagement nudges. The one switch the unsubscribe link flips |
+| engagement_email | boolean | true | Engagement nudges. The unsubscribe link turns it off |
+| second_brain_email | boolean | false | The Second Brain mails: the weekly review and the drift question. The only switch here that starts off, because a mail naming somebody's habits is opt-in. The unsubscribe link turns it off too |
 | reminder_email | boolean | true | The calendar's fallback mail for a reminder nobody reacted to. Independent of `engagement_email`: turning off nudges nobody asked for must not silence a reminder somebody set |
 | reminder_web | boolean | true | Browser notifications for calendar reminders. Stored so the choice follows the account; each browser still grants its own permission, and only the client reads it |
 | reminder_default_time | time | 09:00 | When a calendar task with no time of its own reminds, before its advance is taken off |
 | unsubscribe_token | String (64) | | Stored raw, for the reason above |
 | created_at / updated_at | Instant | | |
 
-The three reminder columns arrived in V40 with constant defaults, and a missing row reads as those same defaults, so `NotificationPreferencesService` and the migration have to agree on them. The calendar reads the settings without creating a row, inside read-only transactions where `getOrCreate` could not insert.
+The three reminder columns arrived in V40 with constant defaults, and a missing row reads as those same defaults, so `NotificationPreferencesService` and the migration have to agree on them. `second_brain_email` arrived in V49 the same way, with false as its default. The calendar reads the settings without creating a row, inside read-only transactions where `getOrCreate` could not insert.
 
 ## XP progression system
 
@@ -663,6 +834,7 @@ sequenceDiagram
 - `narrative_status` is `PENDING | READY | UNAVAILABLE`, a varchar with a CHECK, following V19 and V27. None of the three means something went wrong. The facts half always answers, so a null narrative is an ordinary state, and the clients render their own translated copy.
 - Generated **on demand**, at the first dashboard open, and deliberately not in the nightly day-close pass. That pass walks every account that exists. A model call inside it would spend the quota of people who open the app on people who do not, and it would write the "today" half at 02:00, before anything about today had happened. An account that never opens the dialog creates no row at all.
 - `briefing_date` is the account's own day, resolved through `UserDateResolver` like every other date in this schema.
+- **Second Brain's part is not stored here either.** The response's `secondBrain` field (an unseen weekly review and the drift list) is read from Second Brain's own tables and the snapshots on every briefing, and the narrator's prompt does not carry it.
 - **No new write path for the items themselves.** Each open item carries the `snapshotId` and `snapshotCheckId` that `POST /routine/snapshot/check` and `/skip` already take. The retroactive rules (XP decay, the outcome stamped on the snapshot's own date, the ownership check) stay in the one service that already enforces them.
 
 ## Cascade and deletion rules
@@ -685,7 +857,11 @@ Understanding the cascades matters most at account deletion, which relies on the
 | User (DB level) | StudyCycle, StudySession | ON DELETE CASCADE | The other five study cycle tables cascade through `study_cycles`, so account deletion takes all seven |
 | StudyCycle (DB level) | Its days, topics, blocks, lap blocks and closed laps; StudySession.cycle_id | ON DELETE CASCADE, and SET NULL for the session | Deleting a cycle takes everything under it. A logged session stays as the topic's history |
 | User (DB level) | FocusCycle, FocusMicroTask, FederatedIdentity, MoodEntry, CalendarTask, QuickNote, NotificationPreferences, NotificationSend rows | ON DELETE CASCADE | Handled by the database FK |
-| User (DB level) | SecondBrainSourceSetting, SecondBrainFact, SecondBrainQuestion, SecondBrainInsight rows | ON DELETE CASCADE | Handled by the database FK. The switches, the profile, the questions with their answers and the overview all go with the account |
+| User (DB level) | SecondBrainSourceSetting, SecondBrainFact, SecondBrainQuestion, SecondBrainInsight, SecondBrainNote, SecondBrainWeeklyReview rows | ON DELETE CASCADE | Handled by the database FK. The switches, the profile, the questions with their answers, the overview, the notes and the weekly reviews all go with the account |
+| User (DB level) | ConnectedAccount, ConnectionTicket, AgentApproval, AgentProactive rows | ON DELETE CASCADE | Handled by the database FK. The grant is also revoked at Google once the deletion commits |
+| User (DB level) | PushDevice rows | ON DELETE CASCADE | Handled by the database FK. A deleted account's phones are told nothing more |
+| Chat (no FK) | AgentApproval.chat_id, AgentProactive.updates_chat_id | None | Deleting a conversation leaves the proposals it queued in the queue, and the own check starts a new conversation at its next note |
+| Habit, Goal, DiaryRoutine, Category (service level) | SecondBrainNote rows about them | Moved, never deleted | `SecondBrainHooks` in the delete's own transaction. There is no FK, since a note's subject can be any of four tables. A habit or goal hands its notes to its first category by name; a routine, a category, or a habit or goal with no category turns them LOOSE. A NEW_THING question about the thing, open or waiting, is deleted, and so is an open DRIFT question |
 | Task (DB level) | QuickNote.converted_task_id | ON DELETE SET NULL | The archived note stays and stops pointing at the task. Deleting a task is never blocked by the post-it it came from |
 | ItemGroup (DB level) | item_group_days rows | ON DELETE CASCADE | The days mean nothing without the item. The account-deletion runbook deletes item groups in bulk SQL, which a plain FK would block |
 | ItemGroup (DB level) | FocusMicroTask rows, and FocusCycle.item_group_id | ON DELETE CASCADE, and SET NULL for the cycle | A micro-task means nothing without its item. A finished cycle stays on the record with its minutes |
@@ -752,6 +928,8 @@ flowchart LR
     second_brain_facts
     second_brain_questions
     second_brain_insights
+    second_brain_notes
+    second_brain_weekly_reviews
   end
 
   subgraph notebook["Study notebook"]
@@ -765,6 +943,7 @@ flowchart LR
     notebook_study_outputs
     notebook_chat_messages
     notebook_roadmap_drafts
+    notebook_book_highlights
   end
 
   subgraph cycles["Study cycles"]
@@ -786,6 +965,16 @@ flowchart LR
     spring_ai_chat_memory
   end
 
+  subgraph connections["Outside apps"]
+    connected_accounts
+    connection_tickets
+    agent_approvals
+    agent_proactive
+    befree_connections
+    notion_connections
+    push_devices
+  end
+
   subgraph auth["Auth"]
     refresh_tokens
     federated_identities
@@ -801,4 +990,4 @@ flowchart LR
   end
 ```
 
-All primary keys are UUIDs except xp_by_level, whose key is the level itself, and second_brain_sources, which is keyed by the user and the source. Timestamps are set via JPA lifecycle callbacks. The docs_* tables follow one repeated pattern: a topic root with a unique key plus a per-locale content row, imported from the beyou-arch-design repository.
+All primary keys are UUIDs except xp_by_level, whose key is the level itself, and second_brain_sources, which is keyed by the user and the source. The key of agent_proactive is the user's own id, and so are the keys of befree_connections and notion_connections. Timestamps are set via JPA lifecycle callbacks. The docs_* tables follow one repeated pattern: a topic root with a unique key plus a per-locale content row, imported from the beyou-arch-design repository.
