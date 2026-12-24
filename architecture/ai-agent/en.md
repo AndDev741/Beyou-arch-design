@@ -306,6 +306,23 @@ No automated test reaches the real Notion, since that takes a person signing in.
 
 `connections.notion.fake=true` swaps in `FakeNotionApi` for Notion. It has two tools that read and two that change, an issuer of its own, and the rules the code depends on: a code is single use and tied to its client and PKCE challenge, every renewal replaces the refresh token, and only the first token answer names the workspace. Its two helper routes queue one sample change and list what the fake workspace took. `FakeNotionProdGuard` keeps it out of production, the e2e profile sets `connections.notion.admins-only=false`, and `tests/assistant-notion.spec.ts` drives it.
 
+## The same tools for an outside agent
+
+Beyou is also an MCP server. A person who already works in Claude, ChatGPT or a coding agent gives it the address shown under Connected apps (`/api/v1/mcp`), signs in on the web app's consent page, and that agent then works with their Beyou. The routes are described in the MCP Server API page and the sign-in in the security document.
+
+| Class | Job |
+|-------|-----|
+| `McpController`, `McpServer` | One JSON-RPC message in, one JSON answer out. Written by hand: the SDK's stateless server holds one tool list for everybody, and here it depends on the connection. Speaks revision 2026-07-28, which has no handshake, and the three before it |
+| `McpToolCatalog` | The tools of `Tools`, `ConnectionTools`, `BefreeTools` and `NotionTools`, sorted into those that read, those that add and those that can lose something. `McpToolCatalogTest` fails until a new tool is sorted |
+| `McpToolRunner` | Which tools a connection is offered, and the call itself, through the same callbacks the chat uses |
+| `McpContextTool` | `getBeyouContext`, the one tool written for outside agents. It answers what the in-app assistant reads in its system prompt: date, language, profile, icon ids |
+
+There is no second set of tools. A tool added to the assistant reaches outside agents once it is sorted, with the same validation, ownership checks and approval queue. Two stay in the chat, because they only mean something there: `updateChatContext` and `showDiagram`.
+
+The turn guard needed another shape. This server cannot see where an outside agent's turn ends, so after a connection reads mail, Google Calendar, beFree or Notion the hold lasts five minutes from the last such read. It belongs to that connection and lives in memory.
+
+A proposal queued from outside waits in the same tray, and the outside agent is told to say so. No model call of Beyou's is involved in any of this, except `generateStudyCards`, whose job is one.
+
 ## The client side
 
 SSE cannot ride the axios client (XHR buffers), so a dedicated stream helper wraps fetch with its own config: the base URL and live auth header borrowed from the app, the same shared token-refresh function (so a stream 401 cannot race a second refresh), and on mobile Expo's fetch, because React Native's global fetch buffers whole bodies. The parser buffers across chunks, tolerates heartbeats, validates every event's shape at the boundary, and decodes UTF-8 streaming-safely so a multi-byte character split across chunks cannot corrupt.

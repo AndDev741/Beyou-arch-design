@@ -737,6 +737,22 @@ sign-in, and it is the only provider that fills the two token columns V46 added.
 - Completing a trip clears the `pending_*` columns with one conditional update, which is what makes a state work once.
 - No page, comment or database row of Notion is stored anywhere. Disconnecting revokes the grant at Notion and deletes the row.
 
+**McpClient, McpGrant and McpToken** (tables mcp_clients, mcp_grants, mcp_tokens, V56): outside agents let into Beyou over MCP. A client is an app that registered itself and belongs to nobody. A grant is one person's yes to one app, and deleting it is what disconnecting means.
+
+| Field | Type | Notes |
+|-------|------|-------|
+| McpClient.clientId | varchar 80, unique | What the app sends on every OAuth call |
+| McpClient.name | varchar 80 | What the app calls itself. Shown, never trusted |
+| McpClient.redirectUris | text | One per line. The only addresses a code may go to |
+| McpClient.approvedAt | timestamptz, nullable | The first yes from anybody. Rows without one are swept after seven days |
+| McpGrant.userId | UUID | FK to users with ON DELETE CASCADE |
+| McpGrant.writeAccess / outsideApps | boolean | The two permissions the person gave |
+| McpGrant.lastUsedAt | timestamptz, nullable | Kept to the minute |
+| McpToken.kind | varchar 8 | `CODE`, `ACCESS` or `REFRESH`, with a CHECK |
+| McpToken.tokenHash | varchar 64, unique | SHA-256. The token itself is never stored |
+| McpToken.expiresAt / superseded | | `superseded` marks a refresh token already traded for a newer one |
+| McpToken.codeChallenge / redirectUri | nullable | Codes only |
+
 **PushDevice** (table push_devices, V53): one phone that asked to be told when the assistant left a note or something waits for an answer. The row is the switch, and no preference column exists beside it.
 
 | Field | Type | Notes |
@@ -973,6 +989,9 @@ flowchart LR
     befree_connections
     notion_connections
     push_devices
+    mcp_clients
+    mcp_grants
+    mcp_tokens
   end
 
   subgraph auth["Auth"]

@@ -306,6 +306,23 @@ Nenhum teste automatizado chega ao Notion de verdade, porque isso exige uma pess
 
 `connections.notion.fake=true` põe o `FakeNotionApi` no lugar do Notion. Ele tem duas ferramentas que leem e duas que alteram, um emissor próprio, e as regras de que o código depende: um código vale uma vez e fica preso ao cliente e ao desafio PKCE dele, toda renovação troca o refresh token, e só a primeira resposta de token diz o nome do workspace. As duas rotas auxiliares dele enfileiram uma alteração de exemplo e listam o que o workspace de mentira recebeu. O `FakeNotionProdGuard` o mantém fora de produção, o perfil de e2e põe `connections.notion.admins-only=false`, e `tests/assistant-notion.spec.ts` percorre tudo isso.
 
+## As mesmas ferramentas para um agente de fora
+
+O Beyou também é um servidor MCP. Quem já trabalha no Claude, no ChatGPT ou num agente de código entrega a ele o endereço que aparece em Apps conectados (`/api/v1/mcp`), entra pela página de consentimento do app web, e esse agente passa a trabalhar com o Beyou da pessoa. As rotas estão na página da API do Servidor MCP, e o login está no documento de segurança.
+
+| Classe | Trabalho |
+|--------|----------|
+| `McpController`, `McpServer` | Uma mensagem JSON-RPC entra, uma resposta JSON sai. Escrito à mão: o servidor sem estado do SDK guarda uma lista de ferramentas só para todo mundo, e aqui ela depende da conexão. Fala a revisão 2026-07-28, que não tem handshake, e as três anteriores |
+| `McpToolCatalog` | As ferramentas de `Tools`, `ConnectionTools`, `BefreeTools` e `NotionTools`, separadas entre as que leem, as que acrescentam e as que podem fazer algo se perder. O `McpToolCatalogTest` falha até uma ferramenta nova ser classificada |
+| `McpToolRunner` | Quais ferramentas uma conexão recebe, e a chamada em si, pelos mesmos callbacks que o chat usa |
+| `McpContextTool` | `getBeyouContext`, a única ferramenta escrita para agentes de fora. Responde o que o assistente do app lê no prompt de sistema: data, idioma, perfil, ids de ícones |
+
+Não existe um segundo conjunto de ferramentas. Uma ferramenta nova do assistente chega aos agentes de fora assim que é classificada, com a mesma validação, as mesmas checagens de posse e a mesma fila de aprovação. Duas ficam no chat, porque só fazem sentido lá: `updateChatContext` e `showDiagram`.
+
+A guarda do turno precisou de outro formato. Este servidor não enxerga onde termina o turno de um agente de fora, então depois que uma conexão lê e-mail, Google Agenda, beFree ou Notion a trava dura cinco minutos a partir da última leitura dessas. Ela pertence àquela conexão e fica em memória.
+
+Uma proposta enfileirada de fora espera na mesma bandeja, e o agente de fora é orientado a dizer isso. Nada disso faz uma chamada de modelo do Beyou, fora a `generateStudyCards`, cujo trabalho é uma.
+
 ## O lado do cliente
 
 SSE não anda sobre o cliente axios (XHR bufferiza), então um helper de stream dedicado embrulha o fetch com configuração própria: a URL base e o header de auth vivo emprestados do app, a mesma função compartilhada de refresh de token (para um 401 no stream não correr contra um segundo refresh) e, no mobile, o fetch do Expo, porque o fetch global do React Native bufferiza corpos inteiros. O parser bufferiza entre chunks, tolera heartbeats, valida a forma de cada evento na fronteira e decodifica UTF-8 de forma segura para stream, então um caractere multi-byte dividido entre chunks não corrompe.
