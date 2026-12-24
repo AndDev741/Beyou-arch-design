@@ -1,6 +1,6 @@
 ---
 title: "Segurança"
-summary: "Autenticação, tokens, rate limiting, checagens de posse, endurecimento de uploads, o buscador de links do caderno de estudos que recusa SSRF, a conexão do assistente com o Google, com o token cifrado e a fila de aprovação, guarda-corpos do agente de IA e os validadores de boot que recusam uma produção mal configurada."
+summary: "Autenticação, tokens, rate limiting, checagens de posse, endurecimento de uploads, o buscador de links do caderno de estudos que recusa SSRF, a conexão do assistente com o Google, com o token cifrado e a fila de aprovação, o servidor OAuth que deixa agentes de fora entrarem, guarda-corpos do agente de IA e os validadores de boot que recusam uma produção mal configurada."
 ---
 
 Este documento explica como o Beyou se defende: como usuários provam quem são, como cada requisição é validada e limitada, como ações destrutivas exigem um segundo fator e quais guardas se recusam a sequer subir o servidor quando a produção está mal configurada. Termina com uma avaliação honesta do que ainda falta.
@@ -182,6 +182,8 @@ endpoints de login respondem 400 `OIDC_PROVIDER_UNKNOWN`. É o interruptor, e n�
 | /auth/reset-password/validate | GET | Não | Pré-valida um token de reset |
 | /auth/reset-password | POST | Não | Define a nova senha |
 
+Um agente de fora entra por `/oauth/register`, `/oauth/token` e `/oauth/revoke`, descritas em "Agentes de fora, por MCP".
+
 Todos os endpoints de auth sem autenticação dividem um mesmo balde de rate limit: 5 requisições por 15 minutos por IP.
 
 
@@ -227,11 +229,12 @@ flowchart TD
 
 ## O pipeline de requisição
 
-Três filtros próprios cooperam, e a ordem importa:
+Quatro filtros próprios cooperam, e a ordem importa:
 
 | Ordem | Filtro | Trabalho |
 |-------|--------|----------|
 | 1 | SecurityFilter (antes do UsernamePasswordAuthenticationFilter) | Lista de bypass para caminhos públicos; caso contrário extrai o Bearer token, valida assinatura/expiração/emissor, carrega o usuário e popula o SecurityContext. Falhas respondem 401 com ApiErrorResponse chaveado (JWT_NOT_FOUND, AUTH_HEADER_INVALID, JWT_INVALID, USER_NOT_FOUND) |
+| 1b | McpAccessFilter (antes do UsernamePasswordAuthenticationFilter) | Só em /mcp, que o SecurityFilter pula: procura o token de acesso do agente, carrega a conta e concede `MCP_AGENT`. Falhas respondem 401 com o header `WWW-Authenticate` que inicia o login de um agente |
 | 2 | DocsImportSecretFilter (depois do UsernamePasswordAuthenticationFilter) | Comparação em tempo constante do header `X-Docs-Import-Secret` para /docs/admin/import/*; segredo configurado em branco falha fechado com 403 |
 | 3 | RateLimitFilter (filtro servlet comum) | Roda depois da cadeia de segurança, exatamente o que permite chavear baldes por usuário autenticado |
 
@@ -245,6 +248,8 @@ Baldes bucket4j em um cache Caffeine, a primeira faixa que casa vence:
 |-------|-----------|--------|--------------|
 | auth | login, register, forgot-password, resend-verification, google, google/mobile, apple/mobile, POST oidc/{provider} e oidc/{provider}/mobile | 5 / 15 min | IP |
 | unsubscribe | POST /notification/unsubscribe | 5 / 15 min | IP |
+| agent-oauth | POST /oauth/* | 60 / min | IP |
+| mcp | POST /mcp | 120 / min | usuário |
 | agent | POST /ai/agent/chats/* | 30 / hora | usuário |
 | docs | /docs/* (público) | 30 / min | IP |
 | photo | GET /user/photo/* | 120 / min | IP |
@@ -382,6 +387,24 @@ O Notion é o segundo app que uma conta com o papel `ADMIN` pode entregar ao ass
 
 **O Notion de mentira fica fora de produção.** `connections.notion.fake=true` põe no lugar um substituto dentro do processo para os perfis de teste e de e2e, e o `FakeNotionProdGuard` impede o perfil `prod` de subir com ele. O perfil de e2e mostra o Notion para todas as contas (`connections.notion.admins-only=false`) pelo motivo dado para o beFree.
 
+### Agentes de fora, por MCP
+
+Aqui a direção se inverte: o Claude, o ChatGPT ou um agente de código pede para entrar no Beyou. Qualquer conta pode fazer isso, e o Beyou é o servidor de autorização. O `McpOAuthService` fala OAuth 2.1 com clientes públicos, com PKCE (S256) e sem segredo de cliente.
+
+**Os tokens abrem uma rota.** O `McpAccessFilter` olha só para `/mcp` e é o único que concede a autoridade `MCP_AGENT` exigida ali. O `SecurityFilter` pula esse mesmo caminho. Por isso o token de um agente não abre mais nada, o JWT de uma sessão é recusado em `/mcp`, e as rotas de consentimento, que pedem o JWT, ficam fora do alcance de um agente.
+
+**Para onde um código pode ir.** O registro é aberto, como o protocolo precisa, então um estranho pode chamar o app dele de "Claude". O endereço de volta é o que não dá para falsificar: só os callbacks do Claude, do ChatGPT, do VS Code e do Cursor e endereços de loopback podem se registrar, e a lista é consultada de novo no consentimento. A página mostra o host para onde a resposta vai ao lado do nome. Um programa na máquina da própria pessoa passa pela lista de propósito, e a página avisa com um texto próprio.
+
+**Duas permissões, as duas explícitas.** Alterar coisas, e alcançar os apps conectados ao Beyou. O servidor confere as duas em toda chamada, não importa o que foi mostrado ao agente. A segunda nunca vem marcada. A página não pode ser colocada num frame (`X-Frame-Options: DENY`).
+
+**Os tokens em repouso.** Só ficam guardados hashes SHA-256 de valores aleatórios de 256 bits. Um token de acesso dura uma hora e é consultado a cada chamada, então Desconectar vale já na requisição seguinte. O refresh token é trocado a cada renovação, e um aposentado que aparece depois dos 60 segundos dele encerra a conexão, porque aí duas partes têm uma cópia. Uma troca de senha por redefinição encerra o acesso de todos os agentes, a exclusão da conta remove as linhas, e a exportação cita os agentes e nunca um token.
+
+**Texto de estranhos.** Depois que uma conexão lê e-mail, Google Agenda, beFree ou Notion, as ferramentas que editam, apagam, concluem ou memorizam são recusadas a ela por cinco minutos. Um agente de fora pode ignorar o que o resultado de uma ferramenta diz sobre dado e instrução, e a trava vale do mesmo jeito. Enviar um e-mail ou alterar outro app ainda exige um Aprovar no Beyou.
+
+**Dois documentos fora da cadeia de filtros.** `/.well-known/oauth-protected-resource` e `/.well-known/oauth-authorization-server` ficam na raiz do host, fora do context path `/api/v1`, onde nenhum controller ou filtro roda. O `OAuthDiscovery` responde por uma valve no engine do Tomcat. Eles trazem endereços e nada privado.
+
+O que um agente lê vai para a empresa que o opera. A página de consentimento diz isso, e dali em diante o Beyou não controla mais nada.
+
 ### Notificações no celular
 
 Uma notificação sai dos servidores do Beyou, passa pelo Firebase Cloud Messaging e é desenhada numa tela bloqueada, então ela é escrita como se um estranho fosse ler. O texto é uma de poucas frases fixas com uma contagem, como "2 coisas do assistente estão esperando o seu OK." Ele nunca leva assunto, remetente, título de proposta nem qualquer outra coisa que o assistente leu ou escreveu. Os dados ao lado dizem o tipo e, no caso de um recado, o id da conversa.
@@ -500,6 +523,8 @@ O chat do agente chama ferramentas reais, então seu modelo de autoridade import
 
 **CORS**: padrões de origem vindos de uma única variável de ambiente, separados por vírgula (a produção lista o web app e o site de documentação), credenciais habilitadas e seis headers expostos: `X-Access-Token`, `Retry-After`, `X-Rate-Limit-Remaining` e, para o leitor de livros, `Accept-Ranges`, `Content-Range` e `Content-Length`. O pdf.js lê esses três para saber que o servidor responde por pedaços de bytes; escondidos de uma página de outra origem, eles fazem o pdf.js baixar o livro inteiro antes de mostrar a página 1. Os preflights levam `Access-Control-Max-Age: 3600`; sem isso o navegador guardava um preflight por uns cinco segundos, e mais ou menos uma requisição em cada três em produção era uma ida e volta extra de OPTIONS. Dev roda curinga; produção o recusa (próximo parágrafo).
 
+`/mcp` e as três rotas `/oauth` respondem a qualquer origem, sem credenciais: alguns agentes rodam no navegador, o token deles viaja num header que a página precisa ter em mãos, e nenhum cookie é lido ali.
+
 **Validadores de boot**, a camada do "recusa a subir":
 
 | Guarda | Recusa o boot quando |
@@ -558,5 +583,7 @@ O chat do agente chama ferramentas reais, então seu modelo de autoridade import
 | O modelo enviando e-mail ou criando eventos sozinho | Sim | Nenhuma ferramenta escreve no Google; a rota de aprovar é a única que escreve e exige uma pessoa logada |
 | Refresh token do Google lido de um dump do banco | Sim | AES-256-GCM no banco, com uma chave que não está no banco |
 | Um código do Google ligado à conta de outra pessoa | Sim | O state do OAuth é um ticket com hash, de uso único, preso à conta que começou a ida, válido por 15 minutos |
+| Um app se passando pelo Claude para colher um código | Em grande parte | Códigos só vão para uma lista de callbacks e para endereços de loopback, presos ao PKCE; a página de consentimento mostra o host. Um programa malicioso na máquina da própria pessoa ainda pode pedir |
+| O token de um agente roubado | Em grande parte | Uma hora, só `/mcp`, hash em repouso, encerrado por Desconectar ou por uma redefinição de senha; um refresh token reutilizado encerra a conexão |
 | Fixação de sessão | Sim | Sessões não existem |
 | SSRF pelas fontes de link do caderno | Em grande parte | Só endereços públicos, redirects checados a cada salto, corpos com teto; DNS rebinding é a lacuna documentada |

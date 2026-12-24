@@ -161,6 +161,7 @@ sequenceDiagram
 | **User** | User, UserPhoto, UserExport | /user, /user/photo |
 | **AI** | AiAgent, Onboarding | /ai/agent, /onboarding |
 | **Outside apps** | Connections, AgentApprovals, AgentHome | /connections, /agent/approvals, /agent/home, /agent/proactive |
+| **Outside agents** | Mcp, McpOAuth, McpAgents | /mcp, /oauth, /connections/agents |
 | **Feedback** | Feedback, FeedbackAdmin | /feedback, /feedback/admin |
 | **Notifications** | NotificationPreferences | /notification/preferences, /notification/unsubscribe |
 | **Docs** | Architecture, Blog, Api, Project, Search, Import | /docs/* |

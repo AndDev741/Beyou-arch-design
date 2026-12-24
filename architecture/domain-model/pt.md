@@ -735,6 +735,22 @@ login com a Apple, e é o único provedor que preenche as duas colunas de token 
 - Concluir uma viagem limpa as colunas `pending_*` com um único update condicional, e é isso que faz um state funcionar uma vez.
 - Nenhuma página, comentário ou linha de banco de dados do Notion é guardada em lugar nenhum. Desconectar revoga a permissão no Notion e apaga a linha.
 
+**McpClient, McpGrant e McpToken** (tabelas mcp_clients, mcp_grants, mcp_tokens, V56): agentes de fora que entraram no Beyou por MCP. Um cliente é um app que se registrou sozinho e não pertence a ninguém. Uma permissão (grant) é o sim de uma pessoa a um app, e apagá-la é o que desconectar significa.
+
+| Campo | Tipo | Notas |
+|-------|------|-------|
+| McpClient.clientId | varchar 80, único | O que o app envia em toda chamada OAuth |
+| McpClient.name | varchar 80 | O que o app diz de si mesmo. Exibido, nunca confiado |
+| McpClient.redirectUris | text | Um por linha. Os únicos endereços para onde um código pode ir |
+| McpClient.approvedAt | timestamptz, anulável | O primeiro sim de qualquer pessoa. Linhas sem ele são varridas depois de sete dias |
+| McpGrant.userId | UUID | FK para users com ON DELETE CASCADE |
+| McpGrant.writeAccess / outsideApps | boolean | As duas permissões que a pessoa deu |
+| McpGrant.lastUsedAt | timestamptz, anulável | Com precisão de um minuto |
+| McpToken.kind | varchar 8 | `CODE`, `ACCESS` ou `REFRESH`, com um CHECK |
+| McpToken.tokenHash | varchar 64, único | SHA-256. O token em si nunca é guardado |
+| McpToken.expiresAt / superseded | | `superseded` marca um refresh token já trocado por um mais novo |
+| McpToken.codeChallenge / redirectUri | anuláveis | Só para códigos |
+
 **PushDevice** (tabela push_devices, V53): um celular que pediu para ser avisado quando o assistente deixou um recado ou quando algo espera resposta. A linha é a chave, e não existe coluna de preferência ao lado dela.
 
 | Campo | Tipo | Notas |
@@ -971,6 +987,9 @@ flowchart LR
     befree_connections
     notion_connections
     push_devices
+    mcp_clients
+    mcp_grants
+    mcp_tokens
   end
 
   subgraph auth["Auth"]
