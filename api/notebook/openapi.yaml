@@ -1071,7 +1071,7 @@ paths:
         outside any database transaction, so a slow upload holds no connection.
 
         Stored books are read from disk on a queue of one thread, apart from the links and pasted text,
-        because a 60MB book parsed next to another in a 384MiB heap could take the server down. Up to
+        because a 60MB book parsed next to another in a 256MiB heap could take the server down. Up to
         2000 pages are read, and up to 6000 passages kept. A PDF with no text layer (a scan) fails as
         `NOTEBOOK_SOURCE_UNREADABLE`. A restart in the middle of reading resumes the book from its
         file. A file that could not be moved into place leaves the source FAILED with
